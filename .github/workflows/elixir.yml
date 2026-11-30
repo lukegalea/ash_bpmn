@@ -78,6 +78,22 @@ jobs:
       # designer hook are actually exercised.
       - run: mix compile --force --warnings-as-errors
 
+  # The deterministic Iron Laws judge (`mix ash_agent.laws`, from the dev-only
+  # ash_agent_tools) over lib/, at its default `likely` tier. Hits that existed
+  # when the gate was added are listed in scripts/iron-laws.baseline.json; a new
+  # hit fails, and so does a baseline entry that no longer fires.
+  iron-laws:
+    name: Iron laws judge
+    runs-on: ubuntu-latest
+    env:
+      MIX_ENV: dev
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/setup-elixir
+        with:
+          mix-env: dev
+      - run: scripts/iron-laws.sh tree
+
   format:
     name: mix format --check-formatted
     runs-on: ubuntu-latest

@@ -113,11 +113,14 @@ defmodule AshBpmn.Compiler.Xml do
 
   defp attr_value(_), do: nil
 
+  # The name is compared as a string: xmerl already made the attribute names atoms, and
+  # turning the caller's name into one would add an atom per name ever looked up.
   defp xml_attr(element, name) do
     element
     |> raw_attributes()
     |> Enum.find(fn attr ->
-      is_tuple(attr) and tuple_size(attr) >= 2 and elem(attr, 1) == String.to_atom(name)
+      is_tuple(attr) and tuple_size(attr) >= 2 and is_atom(elem(attr, 1)) and
+        Atom.to_string(elem(attr, 1)) == name
     end)
     |> attr_value()
   end

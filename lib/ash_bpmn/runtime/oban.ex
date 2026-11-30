@@ -16,8 +16,9 @@ defmodule AshBpmn.Runtime.Oban do
 
   Production (`nil`) — delegates to real `Oban.insert/2` and `Oban.cancel_job/1`.
 
-  Workers should `use Oban.Worker, queue: :dynamic` and override `queue/0` to
-  call `AshBpmn.Config.queue/0` so queue name is read at runtime.
+  Workers declare no queue in their worker options. `insert/3` puts
+  `AshBpmn.Config.queue/0` on every job at insert time, which is where Oban reads it,
+  so the queue name is read at runtime.
   """
 
   @doc """
