@@ -1,0 +1,62 @@
+[
+  {
+    "law": "07",
+    "file": "lib/ash_bpmn/runtime/advance_worker.ex",
+    "text": "use Oban.Worker, max_attempts: 10",
+    "reason": "Reviewed 2026-11-30. perform/1 is replay-safe: it claims the token with a compare-and-set on status and attempt count, and a redelivery finds no live token and returns {:ok, :skipped}. No unique: is declared on purpose. A unique insert goes through Oban's advisory-lock path, and a lost lock writes no row (AshBpmn.Runtime.Oban insert_production), so declaring it on an engine worker trades a harmless duplicate for a silently lost job."
+  },
+  {
+    "law": "07",
+    "file": "lib/ash_bpmn/runtime/boundary_timer_worker.ex",
+    "text": "use Oban.Worker, max_attempts: 3",
+    "reason": "Reviewed 2026-11-30. perform/1 is replay-safe: the boundary cancels the task and then claims the parked token, and a redelivery loses that claim and ends. No unique: is declared on purpose. A unique insert goes through Oban's advisory-lock path, and a lost lock writes no row (AshBpmn.Runtime.Oban insert_production), so declaring it on an engine worker trades a harmless duplicate for a silently lost job."
+  },
+  {
+    "law": "07",
+    "file": "lib/ash_bpmn/runtime/catch_timer_worker.ex",
+    "text": "use Oban.Worker, max_attempts: 3",
+    "reason": "Reviewed 2026-11-30. perform/1 is replay-safe: the wake claims the token out of :waiting, and a redelivery of a wake that already ran loses the claim and ends (moduledoc). No unique: is declared on purpose. A unique insert goes through Oban's advisory-lock path, and a lost lock writes no row (AshBpmn.Runtime.Oban insert_production), so declaring it on an engine worker trades a harmless duplicate for a silently lost job."
+  },
+  {
+    "law": "07",
+    "file": "lib/ash_bpmn/runtime/lookback_worker.ex",
+    "text": "use Oban.Worker, max_attempts: 3",
+    "reason": "Reviewed 2026-11-30. perform/1 is replay-safe: a re-scan delivers through the token's claim and stops at the first delivery that took, so a second run finds the token already moved. No unique: is declared on purpose. A unique insert goes through Oban's advisory-lock path, and a lost lock writes no row (AshBpmn.Runtime.Oban insert_production), so declaring it on an engine worker trades a harmless duplicate for a silently lost job."
+  },
+  {
+    "law": "07",
+    "file": "lib/ash_bpmn/runtime/sweep_worker.ex",
+    "text": "use Oban.Worker, max_attempts: 1",
+    "reason": "Reviewed 2026-11-30. perform/1 is replay-safe: the sweep only re-enqueues advances, which the claim gate makes idempotent, and recovers stale claims with a compare-and-set on what it read (moduledoc). No unique: is declared on purpose. A unique insert goes through Oban's advisory-lock path, and a lost lock writes no row (AshBpmn.Runtime.Oban insert_production), so declaring it on an engine worker trades a harmless duplicate for a silently lost job."
+  },
+  {
+    "law": "07",
+    "file": "lib/ash_bpmn/runtime/timer_worker.ex",
+    "text": "use Oban.Worker, max_attempts: 3",
+    "reason": "Reviewed 2026-11-30. perform/1 is replay-safe: every firing has a key (task/node/timer index/repetition) that is the same on every retry, and a retry finds its writes already made under that key and adds none (moduledoc). No unique: is declared on purpose. A unique insert goes through Oban's advisory-lock path, and a lost lock writes no row (AshBpmn.Runtime.Oban insert_production), so declaring it on an engine worker trades a harmless duplicate for a silently lost job."
+  },
+  {
+    "law": "07",
+    "file": "lib/ash_bpmn/triggers/cron_sweep.ex",
+    "text": "use Oban.Worker, max_attempts: 1",
+    "reason": "Reviewed 2026-11-30. perform/1 only fans out: SweepWorker.enqueue_all/0 inserts each per-tenant sweep with unique: [period: 5, keys: [:tenant]], so a duplicate tick enqueues nothing new. The uniqueness is declared at that insert, outside the judge's 12-line window."
+  },
+  {
+    "law": "07",
+    "file": "lib/ash_bpmn/triggers/sweep_worker.ex",
+    "text": "use Oban.Worker, max_attempts: 3",
+    "reason": "Reviewed 2026-11-30. False positive of the window detector: uniqueness is declared where the job is inserted (enqueue_all/0 and AshBpmn.Triggers.Nudge, unique: [period: 5, keys: [:tenant]]), not in the use options. perform/1 reads from and advances a per-tenant cursor under an advisory lock, so a replay continues from the cursor."
+  },
+  {
+    "law": "11",
+    "file": "lib/ash_bpmn/web/designer_live.ex",
+    "text": "def handle_event(\"save_xml\", %{\"xml\" => xml}, socket) do",
+    "reason": "Reviewed 2026-11-30, not fixed here. Every event that writes (save, publish, discard, customize) goes through the definition resource's actions with AshBpmn.Scope.engine/1, so the engine bypass authorizes them and the host's mount (its live_session and on_mount) is the only gate. An explicit per-event check needs a host-supplied authorizer, which is a design change and a follow-up."
+  },
+  {
+    "law": "11",
+    "file": "lib/ash_bpmn/web/viewer_live.ex",
+    "text": "def handle_event(\"import_error\", %{\"message\" => message}, socket) do",
+    "reason": "Reviewed 2026-11-30. False positive: the viewer's only event assigns the client's import-error message to the socket. It reads and writes nothing, so there is nothing to authorize."
+  }
+]
