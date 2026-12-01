@@ -72,7 +72,12 @@ defmodule AshBpmnDevWeb.DesignerLive do
 
   use AshBpmn.Web.DesignerLive,
     domain: AshBpmnDev.Bpmn,
-    process: "access_request"
+    process: "access_request",
+    actor: {AshBpmnDevWeb.DesignerLive, :demo_actor, []}
+
+  # The demo has no sign-in, and the designer writes nothing without an actor. Every visitor
+  # is this one author, whom the demo's definition policies allow everything.
+  def demo_actor(_socket), do: %{id: "demo-author"}
 end
 
 defmodule AshBpmnDevWeb.ViewerLive do

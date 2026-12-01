@@ -11,8 +11,9 @@ defmodule AshBpmn.Test.Definition do
     domain: AshBpmn.Test.Domain,
     repo: AshBpmn.TestRepo
 
+  # Everything, for everyone but an actor marked denied: see `AshBpmn.Test.AuthorCheck`.
   policies do
-    bypass do
+    bypass AshBpmn.Test.AuthorCheck do
       authorize_if always()
     end
   end

@@ -263,6 +263,9 @@ defmodule AshBpmn.WebTest do
     |> Ash.read!(authorize?: false)
   end
 
+  defp own_draft(xml \\ @valid_xml),
+    do: Definition.create!(%{key: "web_test", name: "Own", xml: xml}, authorize?: false)
+
   # The test layout renders flash outside the LiveView, so read it off the socket.
   defp flash(view), do: :sys.get_state(view.pid).socket.assigns.flash
 
@@ -449,6 +452,120 @@ defmodule AshBpmn.WebTest do
 
       assert [%{status: :published}] = stored()
       refute has_element?(view, "#bpmn-discard-btn")
+    end
+  end
+
+  describe "designer: every write is authorized" do
+    for {actor, why} <- [{nil, "you are not signed in"}, {"denied", "you are not allowed"}] do
+      @actor actor
+      @why why
+
+      test "#{inspect(actor)}: a first save creates nothing" do
+        {:ok, view, _html} = live(build_test_conn(@actor), "/designer")
+
+        view |> element("#ash-bpmn-save-form") |> render_submit(%{"xml" => @valid_xml})
+
+        assert flash(view)["error"] =~ "Nothing was saved: #{@why}"
+        assert stored() == []
+        assert has_element?(view, "#bpmn-origin", "nothing is stored until you save")
+      end
+
+      test "#{inspect(actor)}: a save leaves the draft as it was" do
+        draft = own_draft(@error_xml)
+        {:ok, view, _html} = live(build_test_conn(@actor), "/designer")
+
+        view |> element("#ash-bpmn-save-form") |> render_submit(%{"xml" => @valid_xml})
+
+        assert flash(view)["error"] =~ "Nothing was saved: #{@why}"
+        assert [%{id: id, xml: xml, status: :draft}] = stored()
+        assert id == draft.id
+        assert xml == draft.xml
+      end
+
+      test "#{inspect(actor)}: publish publishes nothing" do
+        own_draft()
+        {:ok, view, _html} = live(build_test_conn(@actor), "/designer")
+
+        view |> element("#ash-bpmn-publish-form") |> render_submit(%{"xml" => @valid_xml})
+
+        assert flash(view)["error"] =~ "Nothing was published: #{@why}"
+        assert [%{status: :draft}] = stored()
+      end
+
+      test "#{inspect(actor)}: the hook's save-then-publish publishes nothing" do
+        own_draft()
+        {:ok, view, _html} = live(build_test_conn(@actor), "/designer")
+
+        render_click(view, "publish", %{})
+        render_hook(view, "save_xml", %{"xml" => @valid_xml})
+
+        assert flash(view)["error"] =~ "Nothing was saved: #{@why}"
+        assert [%{status: :draft}] = stored()
+      end
+
+      test "#{inspect(actor)}: discard keeps the draft" do
+        draft = own_draft()
+        {:ok, view, _html} = live(build_test_conn(@actor), "/designer")
+
+        view |> element("#bpmn-discard-btn") |> render_click()
+
+        assert flash(view)["error"] =~ "Nothing was discarded: #{@why}"
+        assert [%{id: id, status: :draft}] = stored()
+        assert id == draft.id
+        assert has_element?(view, "#bpmn-discard-btn")
+      end
+
+      test "#{inspect(actor)}: Customize creates nothing and stays read-only" do
+        {:ok, view, _html} = live(build_test_conn(@actor), "/baseline-designer")
+
+        view |> element("#bpmn-customize-btn") |> render_click()
+
+        assert flash(view)["error"] =~ "Nothing was saved: #{@why}"
+        assert stored() == []
+        assert has_element?(view, "#bpmn-customize-btn")
+      end
+    end
+
+    test "publish asks its own question: a save the actor may make lands, the publish does not" do
+      {:ok, view, _html} = live(build_test_conn("no_publish"), "/designer")
+
+      view |> element("#ash-bpmn-publish-form") |> render_submit(%{"xml" => @valid_xml})
+
+      assert flash(view)["error"] =~ "Nothing was published: you are not allowed to publish"
+      assert [%{status: :draft, xml: xml}] = stored()
+      assert xml == String.trim(@valid_xml)
+    end
+
+    test "discard asks its own question" do
+      own_draft()
+      {:ok, view, _html} = live(build_test_conn("no_discard"), "/designer")
+
+      view |> element("#bpmn-discard-btn") |> render_click()
+
+      assert flash(view)["error"] =~ "Nothing was discarded: you are not allowed to discard"
+      assert [%{status: :draft}] = stored()
+    end
+
+    test "the :actor option names the actor, over the :current_user assign" do
+      {:ok, view, _html} = live(build_test_conn("author"), "/actor-option-designer")
+
+      view |> element("#ash-bpmn-save-form") |> render_submit(%{"xml" => @valid_xml})
+
+      assert flash(view)["error"] =~ "Nothing was saved: you are not allowed to save"
+      assert stored() == []
+    end
+
+    test "an author's save, publish and discard all land" do
+      {:ok, view, _html} = live(build_test_conn("author"), "/designer")
+
+      view |> element("#ash-bpmn-save-form") |> render_submit(%{"xml" => @valid_xml})
+      assert [%{status: :draft}] = stored()
+
+      view |> element("#bpmn-discard-btn") |> render_click()
+      assert stored() == []
+
+      view |> element("#ash-bpmn-publish-form") |> render_submit(%{"xml" => @valid_xml})
+      assert [%{status: :published}] = stored()
     end
   end
 
@@ -1123,9 +1240,13 @@ defmodule AshBpmn.WebTest do
 
   # ── Helpers ────────────────────────────────────────────────────────────
 
-  defp build_test_conn do
+  # An author unless the test says otherwise; `nil` is nobody signed in. See
+  # `AshBpmn.Web.TestActors`.
+  defp build_test_conn(actor \\ "author") do
+    session = if actor, do: %{"test_actor" => actor}, else: %{}
+
     Phoenix.ConnTest.build_conn()
-    |> Plug.Test.init_test_session(%{})
+    |> Plug.Test.init_test_session(session)
   end
 
   # A valid-shaped process whose serviceTask binds through ash:call — the
