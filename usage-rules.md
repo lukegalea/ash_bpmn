@@ -316,6 +316,13 @@ gateway conditions, never in resolver specs, never in the invoker.
   (`config :ash_bpmn, oban_testing: :inline`): advance jobs execute synchronously;
   timers are stored, never fire themselves — fire them explicitly with
   `AshBpmn.Runtime.Oban.TestJobs.fire!/2`.
+- An inline job a step enqueues runs when the outermost step commits, as a real
+  job runs after its insert commits. The trigger sweep and the re-drive action make
+  their own transaction the outermost step, so a triggered instance's first step
+  reads its committed dispatch, and a failure in that step raises from the sweep
+  rather than being recorded as a failed start. If you open a transaction around
+  engine calls yourself and a step must see what you write after them, wrap it in
+  `AshBpmn.Runtime.Step.boundary/1`.
 - Approve the negative paths: expiry, cancellation, lost claim races, join
   starvation, instance failure after max attempts. A process suite that only tests
   the happy path is testing a distributed system for the absence of its defining

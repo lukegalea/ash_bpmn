@@ -59,6 +59,19 @@ Nothing has been released yet. Everything below is the initial body of work.
 
 ### Bug Fixes:
 
+- **In inline mode, a process a trigger starts takes its first step once the
+  start has committed.** The sweep starts an instance and writes its dispatch row
+  in one transaction per event, and a re-drive in its action's transaction.
+  Production Oban runs the first advance after that transaction commits; inline
+  mode ran it when the start's own step returned, inside that transaction and
+  before the dispatch row existed, so a step that reads the dispatch that
+  started it (to decide its authority, say) found none, and a failing first step
+  was recorded as a failed start (`:decision_error`). Both transactions are now
+  the outermost step (`AshBpmn.Runtime.Step.boundary/1`, new): what the steps
+  inside defer runs once they commit, and nothing runs when they roll back. A
+  first step that fails leaves the dispatch `:started` and raises from the sweep
+  (or the re-drive), as other inline chains report their failures. Production
+  mode is unchanged.
 - **`reschedule_timers/2` no longer moves a timer whose data has not changed.**
   It counted a duration, and a cycle with no start, from the ledger row's
   `inserted_at`, which every reschedule and every repetition rewrites, so each
