@@ -49,12 +49,6 @@
   },
   {
     "law": "11",
-    "file": "lib/ash_bpmn/web/designer_live.ex",
-    "text": "def handle_event(\"save_xml\", %{\"xml\" => xml}, socket) do",
-    "reason": "Reviewed 2026-11-30, not fixed here. Every event that writes (save, publish, discard, customize) goes through the definition resource's actions with AshBpmn.Scope.engine/1, so the engine bypass authorizes them and the host's mount (its live_session and on_mount) is the only gate. An explicit per-event check needs a host-supplied authorizer, which is a design change and a follow-up."
-  },
-  {
-    "law": "11",
     "file": "lib/ash_bpmn/web/viewer_live.ex",
     "text": "def handle_event(\"import_error\", %{\"message\" => message}, socket) do",
     "reason": "Reviewed 2026-11-30. False positive: the viewer's only event assigns the client's import-error message to the socket. It reads and writes nothing, so there is nothing to authorize."

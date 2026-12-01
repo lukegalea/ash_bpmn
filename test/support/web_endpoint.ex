@@ -103,6 +103,15 @@ defmodule AshBpmn.Web.RefusingBaselineDesignerWrapper do
     customize: {AshBpmn.Test.Baselines, :refuse, []}
 end
 
+defmodule AshBpmn.Web.ActorOptionDesignerWrapper do
+  @moduledoc false
+
+  use AshBpmn.Web.DesignerLive,
+    domain: AshBpmn.Test.Domain,
+    process: "web_test",
+    actor: {AshBpmn.Web.TestActors, :denied, []}
+end
+
 defmodule AshBpmn.Web.ViewerWrapper do
   @moduledoc false
 
@@ -129,18 +138,24 @@ defmodule AshBpmn.Web.TestRouter do
   scope "/", AshBpmn.Web do
     pipe_through :browser
 
-    live("/designer", DesignerWrapper, :index, as: :designer)
-    live("/catalogue-designer", CatalogueDesignerWrapper, :index, as: :catalogue_designer)
+    live_session :designer, on_mount: AshBpmn.Web.TestActors do
+      live("/designer", DesignerWrapper, :index, as: :designer)
+      live("/catalogue-designer", CatalogueDesignerWrapper, :index, as: :catalogue_designer)
 
-    live("/failing-catalogue-designer", FailingCatalogueDesignerWrapper, :index,
-      as: :failing_catalogue_designer
-    )
+      live("/failing-catalogue-designer", FailingCatalogueDesignerWrapper, :index,
+        as: :failing_catalogue_designer
+      )
 
-    live("/baseline-designer", BaselineDesignerWrapper, :index, as: :baseline_designer)
+      live("/baseline-designer", BaselineDesignerWrapper, :index, as: :baseline_designer)
 
-    live("/refusing-baseline-designer", RefusingBaselineDesignerWrapper, :index,
-      as: :refusing_baseline_designer
-    )
+      live("/refusing-baseline-designer", RefusingBaselineDesignerWrapper, :index,
+        as: :refusing_baseline_designer
+      )
+
+      live("/actor-option-designer", ActorOptionDesignerWrapper, :index,
+        as: :actor_option_designer
+      )
+    end
 
     live("/viewer/:id", ViewerWrapper, :show, as: :viewer)
   end

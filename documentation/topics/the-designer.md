@@ -67,6 +67,34 @@ defmodule MyAppWeb.Bpmn.DesignerLive do
 end
 ```
 
+### Who may write
+
+Mounting the designer is your router's check. Every event that writes is
+checked again, because a LiveView event is a request of its own: before a save,
+a publish, a discard or a Customize, the designer asks `Ash.can?/3` whether the
+actor may run that action of your definition resource — `:create` for a first
+save and for Customize, and `:save_xml`, `:publish` or `:discard` on the draft.
+The actor is what `:actor` resolves, or the `:current_user` assign without it.
+
+The question is asked without the engine's context mark, so the engine bypass
+the resource macro emits does not answer it; your policies do. Grant authoring
+to the people who may author:
+
+```elixir
+defmodule MyApp.Bpmn.Definition do
+  use AshBpmn.Resources.Definition, domain: MyApp.Bpmn, repo: MyApp.Repo
+
+  policies do
+    policy action([:create, :save_xml, :publish, :discard]) do
+      authorize_if actor_attribute_equals(:role, :process_author)
+    end
+  end
+end
+```
+
+With no actor, or an answer that is not a plain yes, the event writes nothing
+and the flash says why.
+
 The catalogues are what turn the properties panel from a set of blank text
 fields into a set of choices. A decision entry carries the key, its publish
 status, and the named decisions inside it; an action entry carries the

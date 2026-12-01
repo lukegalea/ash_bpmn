@@ -59,6 +59,17 @@ Nothing has been released yet. Everything below is the initial body of work.
 
 ### Bug Fixes:
 
+- **The designer authorizes every write as the actor.** Save, Publish, Discard
+  and Customize went through the definition's actions under the engine scope,
+  so the engine bypass allowed them and mounting the page was the only check.
+  Each of them now asks `Ash.can?/3` first, as the actor and without the
+  engine's mark, so the host's own policies on its definition resource decide:
+  `:create` for a first save and for Customize, `:save_xml`, `:publish` and
+  `:discard` on the draft. With no actor, or any answer other than yes, nothing
+  is written and the flash says why. The `:actor` option, documented but never
+  read, now supplies that actor (the `:current_user` assign otherwise). A host
+  whose definition resource carries only the engine bypass must add policies
+  that let its authors run those four actions.
 - **In inline mode, a process a trigger starts takes its first step once the
   start has committed.** The sweep starts an instance and writes its dispatch row
   in one transaction per event, and a re-drive in its action's transaction.

@@ -42,7 +42,9 @@ defmodule AshBpmn.Web.DesignerLive do
       multi-process application needs. Supplying neither is an error at mount, with a message
       saying so.
     * `:actor` — optional `{module, function, args}` tuple; called with
-      `module.function(args ++ [socket])` to resolve the current actor.
+      `module.function(args ++ [socket])` to resolve the current actor. Without
+      it the actor is the socket's `:current_user` assign. Either way it is the
+      actor every write is authorized for; see "Every write is authorized".
     * `:decisions` — optional `{module, function, args}` tuple; called with
       `module.function(args ++ [socket])` on mount and on every `handle_params`,
       and expected to return the decision catalogue: a list of entries shaped
@@ -110,6 +112,27 @@ defmodule AshBpmn.Web.DesignerLive do
   read from `AshBpmn.Runtime.DomainResolver.domains/0` at mount and on every
   `handle_params`, the same cadence the catalogues use. Exactly one binding per
   task is the compiler's rule; picking one in the panel clears the other.
+
+  ## Every write is authorized
+
+  Mounting the designer is the host's gate (its router, `live_session` and
+  `on_mount`). Each event that writes is gated again, because a LiveView event is
+  a request of its own: before a save, a publish, a discard or a Customize, the
+  designer asks `Ash.can?/3` whether the actor may run that action of the host's
+  definition resource:
+
+    * the first save and Customize — `:create` on the resource;
+    * a save onto a draft — `:save_xml` on the draft;
+    * Publish — `:publish` on the draft;
+    * Discard — `:discard` on the draft.
+
+  The question is asked as the actor alone, without the engine's context mark,
+  so the host's own policies on its definition resource answer it; the engine
+  bypass the resource macro emits does not. A host grants authoring by writing
+  policies that authorize those actions for the people who may author.
+
+  It fails closed. With no actor, or an answer that is not a plain yes, the event
+  writes nothing and the flash says why.
 
   ## Testability
 
@@ -363,15 +386,27 @@ defmodule AshBpmn.Web.DesignerLive do
       # Copying a baseline is the host's act, not ours: it knows where baselines live and
       # what lineage to record. The designer only asks, then reloads onto the draft that now
       # exists.
+      #
+      # Customizing creates the scope's own draft, so it asks the same question as a first save:
+      # may this actor create a definition here.
       @impl true
       def handle_event("customize", _params, socket) do
-        {:noreply,
-         AshBpmn.Web.DesignerLive.customize(
-           @ash_bpmn_designer_customize_mfa,
-           socket.assigns.definition_key,
-           socket,
-           &ash_bpmn_customized/1
-         )}
+        {:ok, %{definition: definition_mod}} =
+          AshBpmn.Resources.for_domain(@ash_bpmn_designer_domain)
+
+        case AshBpmn.Web.DesignerLive.authorize(definition_mod, :create, ash_bpmn_scope(socket)) do
+          :ok ->
+            {:noreply,
+             AshBpmn.Web.DesignerLive.customize(
+               @ash_bpmn_designer_customize_mfa,
+               socket.assigns.definition_key,
+               socket,
+               &ash_bpmn_customized/1
+             )}
+
+          {:error, message} ->
+            {:noreply, put_flash(socket, :error, message)}
+        end
       end
 
       defp ash_bpmn_customized(socket) do
@@ -537,6 +572,11 @@ defmodule AshBpmn.Web.DesignerLive do
         end
       end
 
+      # Who is acting, in which tenant. See `AshBpmn.Web.DesignerLive.scope/2`.
+      defp ash_bpmn_scope(socket) do
+        AshBpmn.Web.DesignerLive.scope(@ash_bpmn_designer_actor_mfa, socket)
+      end
+
       # Reads what exists for the key and shows it. Writes nothing: see "Opening the
       # designer writes nothing" in the moduledoc.
       defp load_definition(socket) do
@@ -544,7 +584,7 @@ defmodule AshBpmn.Web.DesignerLive do
           AshBpmn.Resources.for_domain(@ash_bpmn_designer_domain)
 
         key = socket.assigns.definition_key
-        opts = AshBpmn.Scope.engine(AshBpmn.Scope.from_assigns(socket.assigns))
+        opts = AshBpmn.Scope.engine(ash_bpmn_scope(socket))
 
         latest_published =
           case definition_mod.latest_published(key, opts) do
@@ -616,33 +656,44 @@ defmodule AshBpmn.Web.DesignerLive do
         {:ok, %{definition: definition_mod}} =
           AshBpmn.Resources.for_domain(@ash_bpmn_designer_domain)
 
-        opts = AshBpmn.Scope.engine(AshBpmn.Scope.from_assigns(socket.assigns))
+        scope = ash_bpmn_scope(socket)
+        opts = AshBpmn.Scope.engine(scope)
 
         result =
           case socket.assigns.definition do
             # The first save is what creates the draft -- from the XML being saved, so the
             # row never holds anything nobody chose to keep.
             nil ->
-              draft =
-                AshBpmn.Web.DesignerDraft.create_or_reread!(
-                  definition_mod,
-                  socket.assigns.definition_key,
-                  xml,
-                  opts
-                )
+              with :ok <- AshBpmn.Web.DesignerLive.authorize(definition_mod, :create, scope) do
+                draft =
+                  AshBpmn.Web.DesignerDraft.create_or_reread!(
+                    definition_mod,
+                    socket.assigns.definition_key,
+                    xml,
+                    opts
+                  )
 
-              # Lost a race to someone else's first save: theirs is the draft now, and this
-              # save lands on it the way any later save would. (Compared trimmed: the
-              # string type trims what it stores.)
-              if draft.xml == String.trim(xml),
-                do: {:ok, draft},
-                else: definition_mod.save_xml(draft, xml, opts)
+                # Lost a race to someone else's first save: theirs is the draft now, and this
+                # save lands on it the way any later save would. (Compared trimmed: the
+                # string type trims what it stores.)
+                if draft.xml == String.trim(xml),
+                  do: {:ok, draft},
+                  else: ash_bpmn_save_over(definition_mod, draft, xml, scope, opts)
+              end
 
             definition ->
-              definition_mod.save_xml(definition, xml, opts)
+              ash_bpmn_save_over(definition_mod, definition, xml, scope, opts)
           end
 
         case result do
+          # Refused before anything was written. A publish waiting on this save waits on
+          # nothing now.
+          {:error, message} when is_binary(message) ->
+            socket
+            |> assign(:dirty, true)
+            |> assign(:pending_publish, false)
+            |> put_flash(:error, message)
+
           {:ok, updated} ->
             socket
             |> assign(:definition, updated)
@@ -665,6 +716,12 @@ defmodule AshBpmn.Web.DesignerLive do
         end
       end
 
+      defp ash_bpmn_save_over(definition_mod, definition, xml, scope, opts) do
+        with :ok <- AshBpmn.Web.DesignerLive.authorize(definition, :save_xml, scope) do
+          definition_mod.save_xml(definition, xml, opts)
+        end
+      end
+
       # Abandons the draft and falls back to whatever the key shows without one: the scope's
       # published definition, the baseline, or the template. Same authority as a save -- the
       # same actor, through the same scope -- and the action itself refuses anything that is
@@ -673,8 +730,15 @@ defmodule AshBpmn.Web.DesignerLive do
         {:ok, %{definition: definition_mod}} =
           AshBpmn.Resources.for_domain(@ash_bpmn_designer_domain)
 
-        opts = AshBpmn.Scope.engine(AshBpmn.Scope.from_assigns(socket.assigns))
+        scope = ash_bpmn_scope(socket)
 
+        case AshBpmn.Web.DesignerLive.authorize(draft, :discard, scope) do
+          :ok -> ash_bpmn_run_discard(socket, definition_mod, draft, AshBpmn.Scope.engine(scope))
+          {:error, message} -> put_flash(socket, :error, message)
+        end
+      end
+
+      defp ash_bpmn_run_discard(socket, definition_mod, draft, opts) do
         case definition_mod.discard(draft, opts) do
           {:error, error} ->
             put_flash(socket, :error, Exception.message(error))
@@ -707,8 +771,20 @@ defmodule AshBpmn.Web.DesignerLive do
           AshBpmn.Resources.for_domain(@ash_bpmn_designer_domain)
 
         definition = socket.assigns.definition
-        opts = AshBpmn.Scope.engine(AshBpmn.Scope.from_assigns(socket.assigns))
+        scope = ash_bpmn_scope(socket)
 
+        case AshBpmn.Web.DesignerLive.authorize(definition, :publish, scope) do
+          :ok ->
+            ash_bpmn_run_publish(socket, definition_mod, definition, AshBpmn.Scope.engine(scope))
+
+          {:error, message} ->
+            socket
+            |> assign(:pending_publish, false)
+            |> put_flash(:error, message)
+        end
+      end
+
+      defp ash_bpmn_run_publish(socket, definition_mod, definition, opts) do
         case definition_mod.publish(definition, opts) do
           {:ok, published} ->
             socket
@@ -945,6 +1021,62 @@ defmodule AshBpmn.Web.DesignerLive do
   rescue
     _ -> nil
   end
+
+  @doc """
+  The scope the designer acts in: the tenant from the socket's assigns, and the
+  actor from the `:actor` option when it is set, otherwise the `:current_user`
+  assign (see `AshBpmn.Scope.from_assigns/1`).
+  """
+  @spec scope(nil | {module(), atom(), list()}, Phoenix.LiveView.Socket.t()) :: AshBpmn.Scope.t()
+  def scope(nil, socket), do: AshBpmn.Scope.from_assigns(socket.assigns)
+
+  def scope({module, function, args}, socket) do
+    %{
+      AshBpmn.Scope.from_assigns(socket.assigns)
+      | actor: apply(module, function, args ++ [socket])
+    }
+  end
+
+  @doc """
+  Whether the scope's actor may run `action` on `subject`: `:ok`, or `{:error, message}` for
+  the flash.
+
+  Every event that writes asks this first, as the actor and **without** the engine's mark,
+  so the answer comes from the host's own policies on its definition resource. The write
+  that follows still goes through the engine scope, for the reads and changes inside the
+  action; this check is what decides whether it happens at all.
+
+  It fails closed. No actor is a refusal without asking, an answer of `:maybe` counts as
+  no, and an authorization check that raises is a refusal that says why.
+  """
+  @spec authorize(Ash.Resource.t() | struct(), atom(), AshBpmn.Scope.t()) ::
+          :ok | {:error, String.t()}
+  def authorize(_subject, action, %AshBpmn.Scope{actor: nil}),
+    do: {:error, "Nothing was #{past(action)}: you are not signed in."}
+
+  def authorize(subject, action, %AshBpmn.Scope{actor: actor, tenant: tenant}) do
+    if Ash.can?({subject, action}, actor, tenant: tenant, maybe_is: false) do
+      :ok
+    else
+      {:error,
+       "Nothing was #{past(action)}: you are not allowed to #{verb(action)} this process."}
+    end
+  rescue
+    error ->
+      {:error, "Nothing was #{past(action)}: #{Exception.message(error)}"}
+  end
+
+  defp verb(:create), do: "save"
+  defp verb(:save_xml), do: "save"
+  defp verb(:publish), do: "publish"
+  defp verb(:discard), do: "discard"
+  defp verb(action), do: to_string(action)
+
+  defp past(:create), do: "saved"
+  defp past(:save_xml), do: "saved"
+  defp past(:publish), do: "published"
+  defp past(:discard), do: "discarded"
+  defp past(action), do: "done (#{action})"
 
   @doc """
   The starter document for a key that has nothing else to show: start → user task → end.
