@@ -48,6 +48,17 @@ defmodule AshBpmn.Runtime.Step do
   The queue lives in the process dictionary, scoped to the process that holds the
   transaction, for the same reason Ash keeps its queued notifications there: a transaction
   is a property of the process that opened it, and nothing else can commit it.
+
+  ## A transaction the engine does not own
+
+  A step can run inside a transaction someone else opened: the trigger sweep starts an
+  instance and writes the dispatch row that says why in one transaction per event, and a
+  re-drive does the same in its action's. There the step's own commit is not the commit,
+  and a deferred job run at it would run inside the outer transaction, before the writes
+  that follow the start. `boundary/1` marks such a transaction as the outermost step, so
+  what the steps inside it defer runs once it has committed, as a real job would. Ecto
+  offers no hook on a commit it did not start, so a caller that opens a transaction around
+  engine calls and needs the same wraps it in `boundary/1` itself.
   """
 
   require Ash.Query
@@ -73,25 +84,33 @@ defmodule AshBpmn.Runtime.Step do
   @spec transaction(map(), (-> term()) | (map() -> term()), keyword()) ::
           {:ok, term()} | {:error, term()}
   def transaction(resources, fun, opts \\ []) do
-    depth = Process.get(@depth, 0)
-    Process.put(@depth, depth + 1)
-
-    result =
-      try do
-        resources
-        |> engine_resources()
-        |> Ash.transaction(fn -> run(resources, fun, opts[:lock]) end)
-        |> rollback_reason()
-      catch
-        kind, reason ->
-          if depth == 0, do: Process.delete(@pending)
-          :erlang.raise(kind, reason, __STACKTRACE__)
-      after
-        restore_depth(depth)
-      end
-
-    if depth == 0, do: finish(result), else: result
+    outermost(fn ->
+      resources
+      |> engine_resources()
+      |> Ash.transaction(fn -> run(resources, fun, opts[:lock]) end)
+      |> rollback_reason()
+    end)
   end
+
+  @doc """
+  Runs `fun`, which opens and commits a transaction the engine does not own, as the
+  outermost step: every job a step inside it enqueues in inline mode, and every flight-view
+  broadcast, waits until `fun` has returned.
+
+  `fun` returns a tuple tagged `:ok` when its transaction committed, as
+  `Ecto.Repo.transaction/2` and the callback an Ash `around_transaction` hook is given do.
+  Then what was deferred runs, in order, and `boundary/1` returns that result. Any other
+  result, or a raise, drops what was deferred: nothing a rolled-back transaction enqueued
+  runs. Inside another step or boundary it only runs `fun`, and the outermost one decides.
+
+  The trigger sweep wraps each event's transaction in it, and the re-drive action its own,
+  so a started instance's first step runs after the dispatch that started it has
+  committed, as it does under production Oban. A host that starts an instance inside a
+  transaction of its own, and has a step read something written after the start in that
+  transaction, wraps the transaction the same way.
+  """
+  @spec boundary((-> result)) :: result when result: term()
+  def boundary(fun) when is_function(fun, 0), do: outermost(fun)
 
   @doc """
   Abandons the step: the transaction rolls back and `transaction/3` returns `{:error, reason}`.
@@ -117,11 +136,31 @@ defmodule AshBpmn.Runtime.Step do
     :ok
   end
 
-  @doc "Whether the calling process is inside `transaction/3`."
+  @doc "Whether the calling process is inside `transaction/3` or `boundary/1`."
   @spec in_step?() :: boolean()
   def in_step?, do: Process.get(@depth, 0) > 0
 
   # ── internals ────────────────────────────────────────────────────────────
+
+  # One level of nesting around `fun`. Only the outermost level runs what was deferred, and
+  # only when `fun` committed; a raise drops it and is re-raised.
+  defp outermost(fun) do
+    depth = Process.get(@depth, 0)
+    Process.put(@depth, depth + 1)
+
+    result =
+      try do
+        fun.()
+      catch
+        kind, reason ->
+          if depth == 0, do: Process.delete(@pending)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      after
+        restore_depth(depth)
+      end
+
+    if depth == 0, do: finish(result), else: result
+  end
 
   defp run(_resources, fun, nil) when is_function(fun, 0), do: fun.()
 
@@ -165,7 +204,10 @@ defmodule AshBpmn.Runtime.Step do
   defp restore_depth(0), do: Process.delete(@depth)
   defp restore_depth(depth), do: Process.put(@depth, depth)
 
-  defp finish({:ok, _} = result) do
+  # Committed: a tuple tagged `:ok`. Ash's own `around_transaction` callback answers with a
+  # longer one (`{:ok, record, changeset, instructions}`) than `Ecto.Repo.transaction/2`.
+  defp finish(result)
+       when is_tuple(result) and tuple_size(result) >= 2 and elem(result, 0) == :ok do
     @pending
     |> Process.delete()
     |> List.wrap()

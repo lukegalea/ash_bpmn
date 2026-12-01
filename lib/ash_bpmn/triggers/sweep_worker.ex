@@ -90,6 +90,7 @@ defmodule AshBpmn.Triggers.SweepWorker do
 
   alias AshBpmn.Config
   alias AshBpmn.Runtime.Oban, as: BpmnOban
+  alias AshBpmn.Runtime.Step
   alias AshBpmn.Scope
   alias AshBpmn.Triggers.Correlator
   alias AshBpmn.Triggers.Resources
@@ -187,16 +188,24 @@ defmodule AshBpmn.Triggers.SweepWorker do
   # advisory lock. See the moduledoc for why the lock's scope is the event and
   # not the batch — found by building the batch-sized alternative and watching
   # one bad event take the whole sweep, instance and all.
+  #
+  # The transaction is the outermost step (`AshBpmn.Runtime.Step.boundary/1`): an instance it
+  # starts takes its first step once the start and its dispatch row have committed, as a job
+  # inserted here would under production Oban. The rescue is inside the boundary, so only the
+  # funnel's own failure is recorded as one: what the started instance does next is not the
+  # funnel's, and nothing it deferred runs when the funnel rolled back.
   defp dispatch_isolated(repo, tenant, event, subscriptions, ctx) do
     outcome =
-      try do
-        repo.transaction(fn ->
-          lock_tenant(repo, tenant)
-          Correlator.dispatch_event(event, subscriptions, ctx)
-        end)
-      rescue
-        e -> {:raised, Exception.message(e)}
-      end
+      Step.boundary(fn ->
+        try do
+          repo.transaction(fn ->
+            lock_tenant(repo, tenant)
+            Correlator.dispatch_event(event, subscriptions, ctx)
+          end)
+        rescue
+          e -> {:raised, Exception.message(e)}
+        end
+      end)
 
     case outcome do
       {:ok, _} ->

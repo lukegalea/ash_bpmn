@@ -257,7 +257,9 @@ defmodule AshBpmn.Resources.Redrive.Drive do
 
   A `before_action` hook, so it runs after authorization: an actor the host's policies
   refuse re-drives nothing. It runs in the action's transaction, so the start, its dispatch
-  row and the re-drive row commit together.
+  row and the re-drive row commit together. That transaction is the outermost step
+  (`AshBpmn.Runtime.Step.boundary/1`), so a started instance's first step runs once all
+  three have committed.
   """
 
   use Ash.Resource.Change
@@ -280,6 +282,9 @@ defmodule AshBpmn.Resources.Redrive.Drive do
   def change(changeset, opts, context) do
     changeset
     |> record_actor(opts, context)
+    |> Ash.Changeset.around_transaction(fn changeset, callback ->
+      AshBpmn.Runtime.Step.boundary(fn -> callback.(changeset) end)
+    end)
     |> Ash.Changeset.before_action(fn changeset ->
       id = Ash.Changeset.get_attribute(changeset, :failed_dispatch_id)
 
