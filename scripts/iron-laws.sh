@@ -5,15 +5,15 @@
 # SPDX-License-Identifier: MIT
 #
 # Judge this repository's Elixir code against the 26 Iron Laws, using the
-# deterministic judge in ash_agent_tools (`mix ash_agent.laws`). Wired into
-# `mix precommit` and CI. The laws and their tiers are documented in
+# deterministic judge in ash_agent_tools (`mix ash_agent.laws`). CI runs the
+# tree mode as the "Iron laws judge" job; run it locally before pushing. The laws and their tiers are documented in
 # ash_agent_tools; the behavioural subset is applied as a review checklist.
 #
 # Usage: scripts/iron-laws.sh [diff|tree]
 #
 #   diff  Judge only the lines added since BASE: committed-but-unpushed work,
 #         staged and unstaged edits, and untracked files. BASE is the merge
-#         base of HEAD with $IRON_LAWS_BASE (CI sets it) or, by default, with
+#         base of HEAD with $IRON_LAWS_BASE when set or, by default, with
 #         origin/main. An empty diff passes.
 #   tree  Judge every tracked Elixir file under lib/ and compare the hits with the
 #         reviewed baseline, scripts/iron-laws.baseline.json. A hit missing
@@ -25,8 +25,7 @@
 # review-tier hits are counted but never fail the run.
 #
 # ash_agent_tools is an `only: :dev` dependency, so the judge always runs
-# under MIX_ENV=dev — including when called from `mix precommit`, which runs
-# under MIX_ENV=test. The judge is pure text processing: it neither boots nor
+# under MIX_ENV=dev, whatever MIX_ENV the caller has. The judge is pure text processing: it neither boots nor
 # compiles the application.
 
 set -euo pipefail
@@ -135,7 +134,7 @@ run_tree() {
 
   if [ -n "$stale" ]; then
     echo "iron-laws tree: baseline entries that no longer fire -- delete them from $baseline:" >&2
-    echo "$stale" | jq -r '"  " + .' >&2
+    echo "$stale" | jq -r '"  #\(.law)  \(.file)  \(.text)"' >&2
     status=1
   fi
 
