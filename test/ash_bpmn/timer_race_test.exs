@@ -172,7 +172,11 @@ defmodule AshBpmn.TimerRaceTest do
       AshBpmn.Test.Subject.create!(%{name: "race", amount: amount, is_privileged: false})
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject
+      )
 
     {instance, subject}
   end

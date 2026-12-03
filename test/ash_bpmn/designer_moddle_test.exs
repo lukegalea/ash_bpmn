@@ -31,6 +31,12 @@ defmodule AshBpmn.DesignerModdleTest do
     assert "schedule" in type_properties("TaskConfig")
   end
 
+  test "a service task's stub and its outputs are declared" do
+    assert "output" in type_properties("Stub")
+    assert "name" in type_properties("Output")
+    assert "from" in type_properties("Output")
+  end
+
   @tag :node
   test "a bpmn-moddle round trip keeps every timer and schedule attribute" do
     {output, status} =

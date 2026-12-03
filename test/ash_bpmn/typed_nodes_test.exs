@@ -252,7 +252,11 @@ defmodule AshBpmn.TypedNodesTest do
       subject = create_test_subject!("typed_high_subject", amount: 5000)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "typed_high", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "typed_high",
+          subject: subject
+        )
 
       assert instance.status == :completed
       assert instance.outcome == "escalated"
@@ -272,6 +276,7 @@ defmodule AshBpmn.TypedNodesTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "typed_tenant",
           subject: subject,
           tenant: "acme"
@@ -293,7 +298,11 @@ defmodule AshBpmn.TypedNodesTest do
       subject = create_test_subject!("typed_low_subject", amount: 10)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "typed_low", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "typed_low",
+          subject: subject
+        )
 
       assert instance.status == :completed
       assert instance.outcome == "approved"
@@ -312,7 +321,11 @@ defmodule AshBpmn.TypedNodesTest do
       subject = create_test_subject!("typed_promote_subject", amount: 5000)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "typed_promote", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "typed_promote",
+          subject: subject
+        )
 
       assert instance.status == :completed
 
@@ -332,7 +345,11 @@ defmodule AshBpmn.TypedNodesTest do
       subject = create_test_subject!("typed_ok_subject", amount: 5000)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "typed_ok", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "typed_ok",
+          subject: subject
+        )
 
       assert instance.status == :completed
 
@@ -348,7 +365,11 @@ defmodule AshBpmn.TypedNodesTest do
       subject = create_test_subject!("typed_missing_subject", amount: 5000)
 
       assert_raise RuntimeError, ~r/required signal 'ticket'/, fn ->
-        AshBpmn.start_instance!(AshBpmn.Test.Domain, process: "typed_missing", subject: subject)
+        AshBpmn.start_instance!(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "typed_missing",
+          subject: subject
+        )
       end
     end
 
@@ -360,7 +381,11 @@ defmodule AshBpmn.TypedNodesTest do
       subject = create_test_subject!("typed_nonscalar_subject", amount: 5000)
 
       assert_raise RuntimeError, ~r/not a scalar/, fn ->
-        AshBpmn.start_instance!(AshBpmn.Test.Domain, process: "typed_nonscalar", subject: subject)
+        AshBpmn.start_instance!(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "typed_nonscalar",
+          subject: subject
+        )
       end
     end
 
@@ -372,7 +397,11 @@ defmodule AshBpmn.TypedNodesTest do
       subject = create_test_subject!("typed_name_subject", amount: 10)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "typed_name", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "typed_name",
+          subject: subject
+        )
 
       assert instance.status == :completed
 
@@ -394,7 +423,11 @@ defmodule AshBpmn.TypedNodesTest do
       subject = create_test_subject!("typed_unnamed_subject", amount: 10)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "typed_unnamed", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "typed_unnamed",
+          subject: subject
+        )
 
       assert instance.status == :completed
 

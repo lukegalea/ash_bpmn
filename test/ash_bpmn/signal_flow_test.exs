@@ -38,6 +38,22 @@ defmodule AshBpmn.SignalFlowTest do
       assert invoked?("react")
     end
 
+    test "a throw carries its instance's execution context on the row" do
+      instance = start!("signal_throw.bpmn", :scenario)
+
+      assert [signal] = Ash.read!(Signal, authorize?: false)
+      assert signal.instance_id == instance.id
+      assert signal.execution_context == :scenario
+    end
+
+    test "a host's own throw carries the context it is given, and none when it gives none" do
+      {:ok, live} = AshBpmn.emit_signal("host.live", execution_context: :live)
+      {:ok, unstamped} = AshBpmn.emit_signal("host.unstamped")
+
+      assert live.execution_context == :live
+      assert unstamped.execution_context == nil
+    end
+
     test "the name travels, not the id" do
       # A catch in another diagram has its own bpmn:signal with its own id, so an id could
       # never match across diagrams. The declaration is resolved at compile time and the name
@@ -212,14 +228,18 @@ defmodule AshBpmn.SignalFlowTest do
     defn
   end
 
-  defp start!(fixture) do
+  defp start!(fixture, execution_context \\ :live) do
     defn = compile!(fixture) |> Definition.publish!()
 
     {:ok, subject} =
       AshBpmn.Test.Subject.create!(%{name: "sig", amount: 0, is_privileged: false})
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: execution_context,
+        definition: defn,
+        subject: subject
+      )
 
     instance
   end

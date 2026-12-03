@@ -491,10 +491,12 @@ task, and `env.<key>` from engine assigns.
 
 ```elixir
 AshBpmn.start_instance!(domain, process: "access_request", subject: request,
-                        actor: user, tenant: org_id) :: instance
+                        actor: user, tenant: org_id, execution_context: :live) :: instance
+  # only a :live instance calls its service tasks' actions (AshBpmn.ExecutionContext)
 AshBpmn.advance(instance, token: token, assigns: %{})          # internal, enqueues job
 AshBpmn.complete_task!(task, outcome: :approved, comment: "...", actor: user) :: task
-AshBpmn.decide!(task, outcome: :approved, comment: "...", actor: user) :: task
+AshBpmn.decide!(task, outcome: :approved, comment: "...", actor: user,
+                execution_context: :live) :: task
   # standalone approvals: complete + fire on_complete action ref (§2.5);
   # process tasks: identical to complete_task!
 AshBpmn.claim_task!(task, actor: user) :: task

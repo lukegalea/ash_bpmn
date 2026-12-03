@@ -649,13 +649,15 @@ defmodule AshBpmn.Compiler.Graph do
 
           true ->
             with {:ok, inputs} <- build_inputs(type, id, ext),
-                 {:ok, promote} <- build_promotions(type, id, ext) do
+                 {:ok, promote} <- build_promotions(type, id, ext),
+                 {:ok, stub} <- build_stub(type, id, ext) do
               # Absent means absent: a service task written before typed inputs existed
               # must produce the same node it always produced.
               config_map =
                 %{"action" => action}
                 |> maybe_put("inputs", inputs)
                 |> maybe_put("promote", promote)
+                |> maybe_put("stub", stub)
 
               # Check for unknown ash child elements
               check_unknown_ash_children(
@@ -1456,11 +1458,13 @@ defmodule AshBpmn.Compiler.Graph do
 
       true ->
         with {:ok, inputs} <- build_inputs(type, id, ext),
-             {:ok, promote} <- build_promotions(type, id, ext) do
+             {:ok, promote} <- build_promotions(type, id, ext),
+             {:ok, stub} <- build_stub(type, id, ext) do
           {:ok,
            %{"call" => %{"ref" => String.trim(ref)}}
            |> maybe_put("inputs", inputs)
-           |> maybe_put("promote", promote)}
+           |> maybe_put("promote", promote)
+           |> maybe_put("stub", stub)}
         end
     end
   end
@@ -1588,6 +1592,103 @@ defmodule AshBpmn.Compiler.Graph do
     |> case do
       {:ok, inputs} -> {:ok, Enum.reverse(inputs)}
       error -> error
+    end
+  end
+
+  # ── The stub a task answers from outside :live ──────────────────────────
+  #
+  # `<ash:stub>` stands in for a service or send task's callee when the instance is not
+  # `:live` (`AshBpmn.ExecutionContext`): each `<ash:output name="..." from="FEEL"/>` is one
+  # output, evaluated over the same context as the inputs and promoted under the same gate.
+  # An empty stub answers with no outputs. No stub means the task is refused outside `:live`,
+  # so the stub is the process's own statement that its task may be simulated, and how.
+  # Absent means absent, so a diagram without one compiles to the node it always did.
+  @known_stub_children MapSet.new(["output"])
+
+  defp build_stub(kind, node_id, ext) do
+    case Xml.find_ash_elements(ext, "stub") do
+      [] ->
+        {:ok, nil}
+
+      [_, _ | _] ->
+        {:error, Errors.error(node_id, "#{kind} '#{node_id}' has more than one ash:stub")}
+
+      [stub] ->
+        unknown_child =
+          stub
+          |> Xml.get_element_children()
+          |> Enum.find(&(Xml.normalize_name(Xml.local_name(&1)) not in @known_stub_children))
+
+        cond do
+          Xml.element_attrs(stub) != [] ->
+            {k, _} = hd(Xml.element_attrs(stub))
+
+            {:error,
+             Errors.error(node_id, "Unknown attribute '#{k}' on ash:stub for '#{node_id}'")}
+
+          unknown_child ->
+            {:error,
+             Errors.error(
+               node_id,
+               "Unknown ash: element '#{Xml.local_name(unknown_child)}' in ash:stub for '#{node_id}'"
+             )}
+
+          true ->
+            build_stub_outputs(kind, node_id, Xml.find_ash_elements([stub], "output"))
+        end
+    end
+  end
+
+  defp build_stub_outputs(kind, node_id, outputs) do
+    outputs
+    |> Enum.reduce_while({:ok, []}, fn output, {:ok, acc} ->
+      name = output |> Xml.element_attr("name") |> trim_or_nil()
+      from = output |> Xml.element_attr("from") |> trim_or_nil()
+
+      cond do
+        is_nil(name) ->
+          {:halt, {:error, Errors.error(node_id, "#{kind} '#{node_id}' ash:output needs a name")}}
+
+        Enum.any?(acc, &(&1["name"] == name)) ->
+          {:halt,
+           {:error,
+            Errors.error(node_id, "#{kind} '#{node_id}' ash:stub declares '#{name}' twice")}}
+
+        is_nil(from) ->
+          {:halt,
+           {:error,
+            Errors.error(
+              node_id,
+              "#{kind} '#{node_id}' ash:output '#{name}' needs a from expression"
+            )}}
+
+        true ->
+          case AshBpmn.Feel.compile(from) do
+            {:ok, stored} ->
+              {:cont, {:ok, [%{"name" => name, "from" => stored} | acc]}}
+
+            {:error, message} ->
+              {:halt,
+               {:error,
+                Errors.error(
+                  node_id,
+                  "#{kind} '#{node_id}' ash:output '#{name}' from expression is not valid FEEL: #{message}"
+                )}}
+          end
+      end
+    end)
+    |> case do
+      {:ok, outputs} -> {:ok, %{"outputs" => Enum.reverse(outputs)}}
+      error -> error
+    end
+  end
+
+  defp trim_or_nil(nil), do: nil
+
+  defp trim_or_nil(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
     end
   end
 

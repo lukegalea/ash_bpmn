@@ -34,6 +34,8 @@ import './ash_bpmn.css';
 //   Input        attrs: name, from
 //   Promote      child: signal
 //   Signal       attrs: name, from?, required?
+//   Stub         child: output  (what a service/send task answers outside :live)
+//   Output       attrs: name, from
 //   Candidates   child: candidate
 //   Candidate    attrs: kind, of
 //   Exclusions   child: exclusion
@@ -136,6 +138,26 @@ export const ashBpmnModdle = {
         // a custom-named signal silently reverts to its default source.
         { name: 'from', type: 'String', isAttr: true },
         { name: 'required', type: 'String', isAttr: true }
+      ]
+    },
+    // A service or send task's stub: the outputs it answers with when its instance is not
+    // :live, in place of calling the action. Without these entries moddle drops the stub on
+    // import, and a designer save turns a task that could be simulated into one that is
+    // refused outside :live.
+    {
+      name: 'Stub',
+      superClass: ['Element'],
+      properties: [
+        { name: 'output', type: 'Output', isMany: true }
+      ]
+    },
+    {
+      name: 'Output',
+      superClass: ['Element'],
+      properties: [
+        { name: 'name', type: 'String', isAttr: true },
+        // A FEEL expression over the process context, like an ash:input's.
+        { name: 'from', type: 'String', isAttr: true }
       ]
     },
     {

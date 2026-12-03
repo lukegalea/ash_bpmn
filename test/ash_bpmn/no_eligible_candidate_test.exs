@@ -136,7 +136,11 @@ defmodule AshBpmn.NoEligibleCandidateTest do
       {:ok, subject} = subject!(Ash.UUID.generate())
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          definition: defn,
+          subject: subject
+        )
 
       assert FallbackResolver.calls() == []
       assert [task] = tasks(instance)
@@ -197,7 +201,11 @@ defmodule AshBpmn.NoEligibleCandidateTest do
     {:ok, subject} = subject!(creator)
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject
+      )
 
     assert [task] = tasks(instance)
     {instance, task, creator}

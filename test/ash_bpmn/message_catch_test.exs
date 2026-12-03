@@ -59,7 +59,11 @@ defmodule AshBpmn.MessageCatchTest do
       # `:failed`. Either way the branch stops where somebody can see it, which is what is
       # being asserted -- not the delivery mechanism, which differs between the two.
       assert {:error, error} =
-               AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+               AshBpmn.start_instance(AshBpmn.Test.Domain,
+                 execution_context: :live,
+                 definition: defn,
+                 subject: subject
+               )
 
       assert Exception.message(error) =~ "correlate produced null"
     end
@@ -92,6 +96,7 @@ defmodule AshBpmn.MessageCatchTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           definition: publish_xml!(xml),
           subject: subject
         )
@@ -174,7 +179,11 @@ defmodule AshBpmn.MessageCatchTest do
         AshBpmn.Test.Subject.create!(%{name: "rt", amount: 0, is_privileged: false})
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          definition: defn,
+          subject: subject
+        )
 
       assert token_at(instance, "AwaitPayment").status == :waiting
 
@@ -487,7 +496,11 @@ defmodule AshBpmn.MessageCatchTest do
       end
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: publish_xml!(xml), subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: publish_xml!(xml),
+        subject: subject
+      )
 
     instance
   end
@@ -517,7 +530,11 @@ defmodule AshBpmn.MessageCatchTest do
       AshBpmn.Test.Subject.create!(%{name: "msg", amount: 0, is_privileged: false})
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: publish_xml!(xml), subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: publish_xml!(xml),
+        subject: subject
+      )
 
     {instance, subject}
   end
@@ -531,7 +548,11 @@ defmodule AshBpmn.MessageCatchTest do
   end
 
   defp start_instance(subject) do
-    AshBpmn.start_instance(AshBpmn.Test.Domain, definition: publish!(), subject: subject)
+    AshBpmn.start_instance(AshBpmn.Test.Domain,
+      execution_context: :live,
+      definition: publish!(),
+      subject: subject
+    )
   end
 
   defp publish!, do: publish_xml!(File.read!("test/fixtures/message_catch.bpmn"))

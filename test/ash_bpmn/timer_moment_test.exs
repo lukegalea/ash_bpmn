@@ -237,6 +237,7 @@ defmodule AshBpmn.TimerMomentTest do
       # moment is null and the instance fails rather than arming from another tenant's data.
       {:ok, acme_instance} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           process: key,
           subject: subject,
           tenant: acme
@@ -252,6 +253,7 @@ defmodule AshBpmn.TimerMomentTest do
       # In its own tenant the same row arms the timer at its own date.
       {:ok, _} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           process: key,
           subject: subject,
           tenant: globex
@@ -627,7 +629,11 @@ defmodule AshBpmn.TimerMomentTest do
       })
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject
+      )
 
     instance
   end

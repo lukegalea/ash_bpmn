@@ -15,9 +15,15 @@ AshBpmn.start_instance!(MyApp.Bpmn,
   process: "access_request",
   subject: request,
   actor: user,
-  tenant: org_id
+  tenant: org_id,
+  execution_context: :live
 )
 ```
+
+`execution_context: :live` says this is real work. Only a `:live` instance calls
+its service and send tasks' actions; in `:scenario`, `:eval` or `:shadow` a task
+answers from the `<ash:stub>` its process declares, or is refused, and so is a
+task whose instance has no context at all (`AshBpmn.ExecutionContext`).
 
 Starting an instance pins the latest published definition, creates the instance
 row with one active token at the start node, and enqueues the first advance job.

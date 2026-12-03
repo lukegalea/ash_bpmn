@@ -653,6 +653,26 @@ Nothing has been released yet. Everything below is the initial body of work.
 
 ### Breaking changes:
 
+- **Effects run only in `:live` work** (`AshBpmn.ExecutionContext`). An
+  instance records an `execution_context`, `:live`, `:scenario`, `:eval` or
+  `:shadow`, given to `start_instance/2` as `:execution_context` and carried to
+  call-activity children, restart successors and the instances a thrown signal
+  starts; a triggered instance reads it from the event's
+  `metadata.execution_context`. A service or send task, under either binding,
+  calls its callee only when the instance is `:live`, and the callee is told
+  (`ctx[:execution_context]`, `context.ash_bpmn.execution_context`). Outside
+  `:live` it answers from the `<ash:stub>` its process declares, recorded as
+  `:action_simulated`, or is refused. **A missing, unknown or unreadable context
+  is refused, never assumed live**: the instance fails at the task with
+  `:action_failed` (reason `"effect_refused"`) and `:effect_refused`, and is not
+  retried. `decide/2` refuses to fire a standalone approval's action without
+  `execution_context: :live`, before completing the task, with
+  `{:error, %AshBpmn.EffectRefused{}}`. Instances and signals gain a nullable
+  `execution_context` column (`mix ash.codegen`); existing rows read as no
+  context. A host must stamp `:live` where it starts real work before taking
+  this version, or every service task it reaches is refused. The designer's
+  moddle descriptor declares `ash:stub`.
+
 - **`escalate/2` answers whom to add, and the engine adds them** (DESIGN.md
   §11.6). The callback returns `{:ok, [principal]}` or `{:error, reason}`. The
   engine subtracts the task's exclusions, writes the rest as candidates in the

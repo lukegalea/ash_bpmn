@@ -177,7 +177,11 @@ defmodule AshBpmn.SweepExecutingTest do
     {:ok, subject} =
       AshBpmn.Test.Subject.create!(%{name: "sweepx", amount: 0, is_privileged: false})
 
-    AshBpmn.start_instance!(AshBpmn.Test.Domain, definition: defn, subject: subject)
+    AshBpmn.start_instance!(AshBpmn.Test.Domain,
+      execution_context: :live,
+      definition: defn,
+      subject: subject
+    )
   end
 
   defp latest_instance! do

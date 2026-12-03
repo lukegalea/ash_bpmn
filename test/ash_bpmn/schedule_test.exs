@@ -270,6 +270,7 @@ defmodule AshBpmn.ScheduleTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           definition: defn,
           subject: subject,
           tenant: tenant
@@ -326,7 +327,11 @@ defmodule AshBpmn.ScheduleTest do
       })
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject
+      )
 
     {instance, instance |> tasks() |> List.first()}
   end

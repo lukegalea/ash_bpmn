@@ -147,10 +147,18 @@ defmodule AshBpmn.InvocationKeyTest do
       })
 
     if opts[:raise?] do
-      AshBpmn.start_instance!(AshBpmn.Test.Domain, definition: defn, subject: subject)
+      AshBpmn.start_instance!(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject
+      )
     else
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          definition: defn,
+          subject: subject
+        )
 
       instance
     end
@@ -172,7 +180,11 @@ defmodule AshBpmn.InvocationKeyTest do
       Subject.create!(%{name: "ik", amount: 0, is_privileged: false, property_ids: ids})
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject
+      )
 
     instance
   end
