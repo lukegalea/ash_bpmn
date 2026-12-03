@@ -45,6 +45,14 @@ const xml = `<?xml version="1.0" encoding="UTF-8"?>
         </ash:taskConfig>
       </bpmn2:extensionElements>
     </bpmn2:userTask>
+    <bpmn2:serviceTask id="Charge">
+      <bpmn2:extensionElements>
+        <ash:taskConfig action="charge_card"/>
+        <ash:stub>
+          <ash:output name="approved" from="true"/>
+        </ash:stub>
+      </bpmn2:extensionElements>
+    </bpmn2:serviceTask>
   </bpmn2:process>
 </bpmn2:definitions>`;
 
@@ -57,7 +65,9 @@ const expected = [
   'until="claimed"',
   'signal="stalled"',
   'cycle="R3/PT1H"',
-  'duration="P3D"'
+  'duration="P3D"',
+  '<ash:stub>',
+  'name="approved" from="true"'
 ];
 
 const moddle = new BpmnModdle({ ash: descriptor });

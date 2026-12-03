@@ -136,10 +136,16 @@ defmodule TriggerTest.EventSource do
             action_type: :create,
             record_id: Ash.UUID.generate(),
             occurred_at: DateTime.utc_now(),
-            data: %{},
-            metadata: %{}
+            data: %{}
           },
-          Map.put(overrides, :tenant, tenant)
+          overrides
+          |> Map.put(:tenant, tenant)
+          # A host's audit layer stamps the context of the work on every write, beside the
+          # correlation id. A test's write is live work unless it says otherwise.
+          |> Map.put(
+            :metadata,
+            Map.merge(%{"execution_context" => "live"}, overrides[:metadata] || %{})
+          )
         )
       )
 

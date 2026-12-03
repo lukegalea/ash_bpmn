@@ -334,6 +334,7 @@ defmodule AshBpmn.StateExportTest do
 
     {:ok, instance} =
       AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+        execution_context: :live,
         definition: AshBpmn.TenantTest.Definition.publish!(definition, scope),
         subject: subject,
         tenant: tenant
@@ -359,7 +360,13 @@ defmodule AshBpmn.StateExportTest do
     {:ok, subject} =
       AshBpmn.Test.Subject.create!(%{name: "se", amount: 0, is_privileged: false})
 
-    {:ok, instance} = AshBpmn.start_instance(Domain, definition: definition, subject: subject)
+    {:ok, instance} =
+      AshBpmn.start_instance(Domain,
+        execution_context: :live,
+        definition: definition,
+        subject: subject
+      )
+
     {instance, subject}
   end
 
@@ -380,7 +387,13 @@ defmodule AshBpmn.StateExportTest do
     {:ok, subject} =
       AshBpmn.Test.Subject.create!(%{name: "se", amount: 0, is_privileged: true})
 
-    {:ok, instance} = AshBpmn.start_instance(Domain, definition: parent, subject: subject)
+    {:ok, instance} =
+      AshBpmn.start_instance(Domain,
+        execution_context: :live,
+        definition: parent,
+        subject: subject
+      )
+
     instance
   end
 

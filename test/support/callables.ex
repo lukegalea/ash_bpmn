@@ -214,8 +214,8 @@ defmodule AshBpmn.Test.LoopWriter do
   process writes what it listens to.
 
   The write is a synthetic event appended to `TriggerTest.EventSource` for the tenant the
-  call ran in. Its metadata carries the `trigger_depth` the engine put in the action's
-  context, which is what a host's audit layer stamps on the row it writes. Without the
+  call ran in. Its metadata carries the `trigger_depth` and `execution_context` the engine put
+  in the action's context, which is what a host's audit layer stamps on the row it writes. Without the
   engine passing it, every lap of the loop looks like a person's write.
   """
 
@@ -225,9 +225,15 @@ defmodule AshBpmn.Test.LoopWriter do
     action :touch, :string do
       run fn input, context ->
         depth = get_in(input.context, [:ash_bpmn, :trigger_depth])
+        execution_context = get_in(input.context, [:ash_bpmn, :execution_context])
 
         TriggerTest.EventSource.append!(context.tenant, %{
-          metadata: if(is_nil(depth), do: %{}, else: %{"trigger_depth" => depth})
+          metadata: %{
+            "trigger_depth" => depth,
+            # Stamped as given, nil included: a write whose context the engine did not pass
+            # must not be read as live.
+            "execution_context" => execution_context && to_string(execution_context)
+          }
         })
 
         {:ok, "touched"}
@@ -294,20 +300,30 @@ defmodule AshBpmn.Test.CallablesRecorder do
       to_string(action),
       Map.new(arguments || %{}, fn {k, v} -> {to_string(k), v} end),
       engine_context?(context),
-      get_in(context, [:ash_bpmn, :invocation_key])
+      get_in(context, [:ash_bpmn, :invocation_key]),
+      get_in(context, [:ash_bpmn, :execution_context])
     })
 
     :ok
   end
 
-  @doc "Every recorded call as `%{action, arguments, engine_context?, invocation_key}`, oldest first."
+  @doc """
+  Every recorded call as
+  `%{action, arguments, engine_context?, invocation_key, execution_context}`, oldest first.
+  """
   def recorded do
     if :ets.whereis(@table) != :undefined do
       @table
       |> :ets.tab2list()
       |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.map(fn {_id, action, arguments, engine?, key} ->
-        %{action: action, arguments: arguments, engine_context?: engine?, invocation_key: key}
+      |> Enum.map(fn {_id, action, arguments, engine?, key, execution_context} ->
+        %{
+          action: action,
+          arguments: arguments,
+          engine_context?: engine?,
+          invocation_key: key,
+          execution_context: execution_context
+        }
       end)
     else
       []

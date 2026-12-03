@@ -280,7 +280,12 @@ defmodule AshBpmn.FlightViewTest do
       # captured — the property a real flight view depends on.
       :ok = FlightView.subscribe(FlightView.definition_topic(definition.id))
 
-      {:ok, instance} = AshBpmn.start_instance(Domain, process: "flight_live", subject: subject)
+      {:ok, instance} =
+        AshBpmn.start_instance(Domain,
+          execution_context: :live,
+          process: "flight_live",
+          subject: subject
+        )
 
       # The advance runs inline in this process, so every hop of the start is
       # already in the mailbox, in the order the engine wrote it. Note the
@@ -416,7 +421,7 @@ defmodule AshBpmn.FlightViewTest do
     subject = create_test_subject!(key, is_privileged: false)
 
     {:ok, instance} =
-      AshBpmn.start_instance(Domain, process: key, subject: subject)
+      AshBpmn.start_instance(Domain, execution_context: :live, process: key, subject: subject)
 
     {definition, instance, subject}
   end
@@ -427,6 +432,7 @@ defmodule AshBpmn.FlightViewTest do
 
     {:ok, instance} =
       AshBpmn.start_instance(ScopedDomain,
+        execution_context: :live,
         process: key,
         subject: subject,
         correlation_id: correlation_id

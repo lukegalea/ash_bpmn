@@ -159,7 +159,11 @@ defmodule AshBpmn.AtomicStepTest do
     {:ok, subject} =
       AshBpmn.Test.Subject.create!(%{name: "atomic", amount: 0, is_privileged: false})
 
-    case AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject) do
+    case AshBpmn.start_instance(AshBpmn.Test.Domain,
+           execution_context: :live,
+           definition: defn,
+           subject: subject
+         ) do
       {:error, %{__exception__: true} = e} -> raise e
       other -> other
     end

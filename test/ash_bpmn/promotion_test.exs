@@ -31,7 +31,11 @@ defmodule AshBpmn.PromotionTest do
       subject = create_test_subject!("ash_call_struct_subject")
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "ash_call_struct", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "ash_call_struct",
+          subject: subject
+        )
 
       # The struct's `tier` reached routing and the gateway read it.
       assert instance.status == :completed
@@ -53,7 +57,11 @@ defmodule AshBpmn.PromotionTest do
       subject = create_test_subject!("ash_call_dotted_subject")
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "ash_call_dotted", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "ash_call_dotted",
+          subject: subject
+        )
 
       assert instance.status == :completed
       assert instance.outcome == "reviewed"
@@ -75,6 +83,7 @@ defmodule AshBpmn.PromotionTest do
 
       assert_raise RuntimeError, ~r/required signal 'tier'/, fn ->
         AshBpmn.start_instance!(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "ash_call_missing",
           subject: subject
         )
@@ -92,6 +101,7 @@ defmodule AshBpmn.PromotionTest do
       # The node, the path and the value's type — not a protocol crash.
       assert_raise RuntimeError, ~r/AssessDeep.*report\.findings.*list.*not a scalar/s, fn ->
         AshBpmn.start_instance!(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "ash_call_nonscalar",
           subject: subject
         )

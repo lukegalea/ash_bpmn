@@ -79,6 +79,16 @@ defmodule AshBpmn.Triggers.Correlator do
   Past `AshBpmn.Config.trigger_max_depth/0` the dispatch refuses with
   `:depth_exceeded` and starts nothing.
 
+  ## Execution context: from the event, never assumed
+
+  An instance a subscription starts runs in the execution context of the work behind the
+  event (`AshBpmn.ExecutionContext`): a signal row's own `execution_context`, which the
+  thrower's instance gave it, or otherwise the event's `metadata.execution_context`, which
+  the host stamps on its writes beside the correlation id and the trigger depth. A missing
+  or unknown value starts the instance with no context, and its service tasks are refused:
+  a write made in a scenario must not start live effects, and an unstamped one is not
+  presumed live.
+
   ## Versions, and the event window
 
   A superseded subscription version keeps the events up to its
@@ -110,6 +120,7 @@ defmodule AshBpmn.Triggers.Correlator do
   require Logger
 
   alias AshBpmn.Config
+  alias AshBpmn.ExecutionContext
   alias AshBpmn.Feel
   alias AshBpmn.Resources.Subscription.ResourceName
   alias AshBpmn.Triggers.Index
@@ -923,7 +934,11 @@ defmodule AshBpmn.Triggers.Correlator do
              correlation_id: feel_ctx[@metadata]["correlation_id"],
              # The hop this instance is. What it writes carries it (see the moduledoc),
              # which is what lets the next lap be counted.
-             trigger_depth: depth
+             trigger_depth: depth,
+             # The context of the work that caused the event. Read, never defaulted: an
+             # event that carries none starts an instance whose effects are refused.
+             execution_context:
+               event_execution_context(raw_ctx, Map.get(subscription, :kind) == :signal)
            ) do
       record(subscription, raw_ctx, ctx,
         status: :started,
@@ -999,6 +1014,26 @@ defmodule AshBpmn.Triggers.Correlator do
     case ResourceName.resolve(subscription.match_resource) do
       {:ok, module} -> {:ok, module}
       :error -> {:error, :no_subject_resource}
+    end
+  end
+
+  # The execution context of the work behind an event (`AshBpmn.ExecutionContext`). A signal
+  # row carries its thrower's on the row, which is the engine's and so wins; any other event
+  # carries it in the metadata the host stamps on its writes. A missing or unknown value is
+  # nil, which the instance records as no context at all.
+  defp event_execution_context(raw_ctx, signal?) do
+    stamped = get_in(raw_ctx, [@metadata, "execution_context"])
+
+    value = if signal?, do: signal_execution_context(raw_ctx) || stamped, else: stamped
+
+    ExecutionContext.cast_or_nil(value)
+  end
+
+  defp signal_execution_context(raw_ctx) do
+    case raw_ctx[@data] do
+      %{"execution_context" => context} -> context
+      %{execution_context: context} -> context
+      _ -> nil
     end
   end
 

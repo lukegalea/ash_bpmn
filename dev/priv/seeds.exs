@@ -82,7 +82,7 @@ if open_instances == [] do
     })
 
   {:ok, _} =
-    AshBpmn.start_instance(AshBpmnDev.Bpmn, process: "access_request", subject: standard)
+    AshBpmn.start_instance(AshBpmnDev.Bpmn, execution_context: :live, process: "access_request", subject: standard)
 
   # 2. A privileged request, forked into two parallel reviews.
   privileged =
@@ -94,7 +94,7 @@ if open_instances == [] do
     })
 
   {:ok, privileged_instance} =
-    AshBpmn.start_instance(AshBpmnDev.Bpmn, process: "access_request", subject: privileged)
+    AshBpmn.start_instance(AshBpmnDev.Bpmn, execution_context: :live, process: "access_request", subject: privileged)
 
   # Claim one of the two parallel reviews, so the viewer shows both an open and
   # a claimed task on the same instance.
@@ -118,7 +118,7 @@ if open_instances == [] do
     })
 
   {:ok, instance} =
-    AshBpmn.start_instance(AshBpmnDev.Bpmn, process: "access_request", subject: finished)
+    AshBpmn.start_instance(AshBpmnDev.Bpmn, execution_context: :live, process: "access_request", subject: finished)
 
   task =
     HumanTask

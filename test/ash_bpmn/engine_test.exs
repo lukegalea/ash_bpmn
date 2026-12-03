@@ -24,6 +24,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "linear_engine",
           subject: subject
         )
@@ -72,6 +73,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "exclusive_engine",
           subject: subject
         )
@@ -102,6 +104,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "exclusive_engine_def",
           subject: subject
         )
@@ -122,6 +125,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "parallel_engine",
           subject: subject
         )
@@ -150,6 +154,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "access_req_unpriv",
           subject: subject
         )
@@ -210,6 +215,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "access_req_priv_engine",
           subject: subject
         )
@@ -252,6 +258,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "access_req_reject_engine",
           subject: subject
         )
@@ -283,6 +290,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "claim_gate_engine",
           subject: subject
         )
@@ -314,6 +322,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "timer_expire_engine",
           subject: subject
         )
@@ -361,6 +370,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "timer_cancel_engine",
           subject: subject
         )
@@ -422,6 +432,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "timer_cancel_instance_engine",
           subject: subject
         )
@@ -464,6 +475,7 @@ defmodule AshBpmn.EngineTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "report_engine",
           subject: subject
         )
@@ -530,7 +542,11 @@ defmodule AshBpmn.EngineTest do
       subject = create_test_subject!("consume_check", created_by_id: Ash.UUID.generate())
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "consume_check", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "consume_check",
+          subject: subject
+        )
 
       task =
         HumanTask

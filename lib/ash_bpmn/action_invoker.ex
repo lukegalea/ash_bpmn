@@ -19,12 +19,36 @@ defmodule AshBpmn.ActionInvoker do
 
     * from the interpreter (a `serviceTask` or `sendTask` node): `:instance`,
       `:token`, `:subject`, `:assigns`, `:scope`, `:actor`, `:tenant`,
-      `:inputs` and `:invocation_key`. `:inputs` holds the node's declared
-      `ash:inputs` already evaluated through FEEL — a map of input name to
-      value, empty when the node declares none. `:invocation_key` is
+      `:inputs`, `:invocation_key` and `:execution_context`. `:inputs` holds the
+      node's declared `ash:inputs` already evaluated through FEEL — a map of input
+      name to value, empty when the node declares none. `:invocation_key` is
       `{instance_id, token_id, node_id}`; see below.
     * from the standalone approval path (`AshBpmn.decide/2`): `:subject`,
-      `:actor`, `:instance`, `:task`, and `:assigns`.
+      `:actor`, `:instance`, `:task`, `:assigns` and `:execution_context`.
+
+  ## Only live work reaches the invoker
+
+  `invoke/2` is called only for `:live` work, and `ctx[:execution_context]` says so: it is
+  always `:live` (see `AshBpmn.ExecutionContext`). An instance in `:scenario`, `:eval` or
+  `:shadow` does not call the invoker. Its task answers from the `ash:stub` the process
+  declares for it, recorded as `:action_simulated`:
+
+  ```xml
+  <bpmn:serviceTask id="Charge">
+    <bpmn:extensionElements>
+      <ash:taskConfig action="charge_card"/>
+      <ash:stub>
+        <ash:output name="approved" from="true"/>
+      </ash:stub>
+    </bpmn:extensionElements>
+  </bpmn:serviceTask>
+  ```
+
+  Each `ash:output` is FEEL over the same context as the inputs, and its value is promoted
+  exactly as an invoker's result would be. A task with no stub is refused outside `:live`
+  (`AshBpmn.EffectRefused`), and so is any task whose instance's context is missing, unknown
+  or unreadable: the instance fails at the task without a retry. A host passes
+  `execution_context: :live` to `AshBpmn.start_instance/2` wherever it starts real work.
 
   Keys a caller did not supply are absent rather than nil, so `ctx[:key]`
   returns nil for each of them.

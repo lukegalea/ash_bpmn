@@ -40,6 +40,16 @@ defmodule AshBpmn.Runtime.Interpreter do
   (see `AshBpmn.Triggers.Correlator`).
   Record the result under the key and return the recorded result when the key
   comes back.
+
+  ## Effects only in `:live`
+
+  Both bindings have effects, so both run only for a `:live` instance
+  (`AshBpmn.ExecutionContext`), and the callee is told: `ctx[:execution_context]` for the
+  invoker, `context.ash_bpmn.execution_context` for a callable, `:live` either way. In
+  `:scenario`, `:eval` or `:shadow` the task answers from the `ash:stub` its process declares
+  for it and records `:action_simulated`; with no stub, or with a context that is missing,
+  unknown or unreadable, it is refused (`AshBpmn.EffectRefused`) and the instance fails at the
+  task without a retry.
   """
 
   alias AshBpmn.Runtime.Promotion
@@ -383,16 +393,82 @@ defmodule AshBpmn.Runtime.Interpreter do
   # `ash:taskConfig action=` goes to the host's ActionInvoker, `ash:call` to a host
   # Ash action invoked through the engine scope. Both take their arguments from the
   # same declared FEEL inputs and promote onto the token under the same gating.
+  #
+  # Both bindings have effects, so both sit behind one gate (see "Effects only in `:live`"
+  # above). It is read first: a refusal needs nothing else from the instance.
   defp service_task(graph, node_id, node, ctx) do
-    ctx =
-      ctx
-      |> Map.put(:invocation_key, invocation_key(ctx, node_id))
-      |> Map.put(:trigger_depth, trigger_depth(ctx))
+    case effect_gate(node_id, node, ctx[:instance]) do
+      {:refused, refused} ->
+        # An incident: the same context gives the same answer, so it is not retried. The
+        # instance fails at the task, beside an `:effect_refused` event saying why.
+        {:error,
+         {:incident, :effect_refused, Exception.message(refused),
+          AshBpmn.EffectRefused.to_event_data(refused)}}
 
-    if is_map_key(node, "call") do
-      ash_call_task(graph, node_id, node, ctx)
-    else
-      invoker_service_task(graph, node_id, node, ctx)
+      {how, context} ->
+        ctx =
+          ctx
+          |> Map.put(:invocation_key, invocation_key(ctx, node_id))
+          |> Map.put(:trigger_depth, trigger_depth(ctx))
+          |> Map.put(:execution_context, context)
+
+        cond do
+          how == :stub -> stubbed_service_task(graph, node_id, node, ctx)
+          is_map_key(node, "call") -> ash_call_task(graph, node_id, node, ctx)
+          true -> invoker_service_task(graph, node_id, node, ctx)
+        end
+    end
+  end
+
+  defp effect_gate(node_id, node, instance) do
+    case AshBpmn.ExecutionContext.of(instance) do
+      {:ok, :live} ->
+        {:invoke, :live}
+
+      {:ok, context} when is_map_key(node, "stub") ->
+        {:stub, context}
+
+      {:ok, context} ->
+        {:refused, refused(node_id, node, context, :not_live)}
+
+      {:error, problem} ->
+        {:refused, refused(node_id, node, nil, problem)}
+    end
+  end
+
+  defp refused(node_id, node, context, reason) do
+    %AshBpmn.EffectRefused{
+      action: binding_name(node),
+      node_id: node_id,
+      execution_context: context,
+      reason: reason
+    }
+  end
+
+  defp binding_name(%{"call" => %{"ref" => ref}}), do: ref
+  defp binding_name(node), do: node["action"]
+
+  # ── serviceTask outside :live, answered from its ash:stub ───────────────
+
+  # The stub stands in for the callee and nothing else: the declared inputs are still
+  # evaluated (an input that cannot be built fails here as it would live), the stub's outputs
+  # are FEEL over the same context, and they go through the same promotion gate a real result
+  # does. Nothing is invoked; the event says so, and names the context.
+  defp stubbed_service_task(graph, node_id, node, ctx) do
+    action = binding_name(node)
+
+    with {:ok, inputs} <- resolve_inputs(node["inputs"] || [], ctx, node_id),
+         {:ok, outputs} <- resolve_inputs(node["stub"]["outputs"] || [], ctx, node_id) do
+      case Promotion.promote(node["promote"] || [], outputs, node_id) do
+        {:ok, routing} ->
+          ctx = Map.put(ctx, :routing_override, Map.merge(current_routing(ctx), routing))
+
+          {:ok,
+           service_task_effects(graph, node_id, action, inputs, routing, ctx, :action_simulated)}
+
+        {:error, reason} ->
+          raise "service task '#{action}' stub failed: #{inspect(reason)}"
+      end
     end
   end
 
@@ -530,7 +606,8 @@ defmodule AshBpmn.Runtime.Interpreter do
         :context,
         &Map.put(&1, :ash_bpmn, %{
           invocation_key: ctx.invocation_key,
-          trigger_depth: ctx[:trigger_depth] || 0
+          trigger_depth: ctx[:trigger_depth] || 0,
+          execution_context: ctx[:execution_context]
         })
       )
 
@@ -634,7 +711,15 @@ defmodule AshBpmn.Runtime.Interpreter do
     end
   end
 
-  defp service_task_effects(graph, node_id, action, inputs, promoted, ctx) do
+  defp service_task_effects(
+         graph,
+         node_id,
+         action,
+         inputs,
+         promoted,
+         ctx,
+         kind \\ :action_invoked
+       ) do
     outgoing = find_outgoing_flows(graph, node_id)
 
     effects =
@@ -642,12 +727,13 @@ defmodule AshBpmn.Runtime.Interpreter do
         consume_token: true,
         events: [
           event_attrs(ctx, node_id, :node_completed),
-          event_attrs(ctx, node_id, :action_invoked, %{
+          event_attrs(ctx, node_id, kind, %{
             "action" => action,
             # Bounded the same way the decision event bounds its inputs: the values are
             # the engine's diagnostic, not the invoker's audit log.
             "inputs" => Map.new(inputs, fn {k, v} -> {k, inspect_value(v)} end),
-            "promoted" => promoted
+            "promoted" => promoted,
+            "execution_context" => to_string(ctx[:execution_context])
           })
         ]
       ] ++ follow_flows(graph, outgoing, ctx)

@@ -35,6 +35,7 @@ defmodule AshBpmn.TenancyTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           process: "tenanted_linear",
           subject: subject,
           tenant: @acme
@@ -66,6 +67,7 @@ defmodule AshBpmn.TenancyTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           process: "tenant_isolation",
           subject: subject,
           tenant: @acme
@@ -90,6 +92,7 @@ defmodule AshBpmn.TenancyTest do
 
       {:ok, acme_instance} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           process: "shared_key",
           subject: subject!("acme"),
           tenant: @acme
@@ -97,6 +100,7 @@ defmodule AshBpmn.TenancyTest do
 
       {:ok, globex_instance} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           process: "shared_key",
           subject: subject!("globex"),
           tenant: @globex
@@ -119,6 +123,7 @@ defmodule AshBpmn.TenancyTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           process: "scope_from_record",
           subject: subject!("scope_from_record"),
           tenant: @acme
@@ -135,6 +140,7 @@ defmodule AshBpmn.TenancyTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           process: "scope_override",
           subject: subject!("scope_override"),
           tenant: @acme

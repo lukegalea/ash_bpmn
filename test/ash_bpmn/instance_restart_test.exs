@@ -58,6 +58,16 @@ defmodule AshBpmn.InstanceRestartTest do
       assert parked.subscription_signature == "message:settlement:create"
     end
 
+    test "the successor runs in the instance's execution context" do
+      # A restart is the same work again, not a way to make a scenario live.
+      {instance, _subject} = parked_on_payment!(:scenario)
+      republish!(instance, ~s(resource="payment"), ~s(resource="settlement"))
+
+      {:ok, %{successor: successor}} = AshBpmn.restart_instance(instance)
+
+      assert reload(successor).execution_context == :scenario
+    end
+
     test "the old instance is superseded, not cancelled, and names its successor" do
       {instance, _subject} = parked_on_payment!()
       republish!(instance, ~s(resource="payment"), ~s(resource="settlement"))
@@ -362,7 +372,7 @@ defmodule AshBpmn.InstanceRestartTest do
 
   defp unique_key, do: "restart_#{System.unique_integer([:positive])}"
 
-  defp parked_on_payment! do
+  defp parked_on_payment!(execution_context \\ :live) do
     key = unique_key()
     definition = publish!(key, File.read!("test/fixtures/message_catch.bpmn"))
 
@@ -371,6 +381,7 @@ defmodule AshBpmn.InstanceRestartTest do
 
     {:ok, instance} =
       AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: execution_context,
         definition: definition,
         subject: subject,
         correlation_id: "corr-#{System.unique_integer([:positive])}"
@@ -387,7 +398,11 @@ defmodule AshBpmn.InstanceRestartTest do
       AshBpmn.Test.Subject.create!(%{name: "restart", amount: 0, is_privileged: true})
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: definition, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: definition,
+        subject: subject
+      )
 
     instance
   end
@@ -400,7 +415,11 @@ defmodule AshBpmn.InstanceRestartTest do
       AshBpmn.Test.Subject.create!(%{name: "restart", amount: 0, is_privileged: false})
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: definition, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: definition,
+        subject: subject
+      )
 
     reload(instance)
   end
@@ -424,6 +443,7 @@ defmodule AshBpmn.InstanceRestartTest do
 
     {:ok, parent} =
       AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
         definition: parent_definition,
         subject: subject
       )
@@ -451,6 +471,7 @@ defmodule AshBpmn.InstanceRestartTest do
 
     {:ok, instance} =
       AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+        execution_context: :live,
         definition: TenantDefinition.publish!(definition, scope),
         subject: subject,
         tenant: tenant

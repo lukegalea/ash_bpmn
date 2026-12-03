@@ -136,6 +136,7 @@ defmodule AshBpmn.CallActivityStartFailureTest do
     # Inline, the first advance runs inside the start and its failure comes back from it.
     assert {:error, %RuntimeError{message: message}} =
              AshBpmn.start_instance(AshBpmn.Test.Domain,
+               execution_context: :live,
                definition: parent_defn,
                subject: subject
              )

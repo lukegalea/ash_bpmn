@@ -593,6 +593,7 @@ defmodule AshBpmn.NoticesTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+          execution_context: :live,
           definition: defn,
           subject: subject,
           tenant: tenant

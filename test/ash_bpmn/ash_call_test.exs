@@ -32,7 +32,11 @@ defmodule AshBpmn.AshCallTest do
       subject = create_test_subject!("ash_call_high_subject", amount: 5000)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "ash_call_high", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "ash_call_high",
+          subject: subject
+        )
 
       # The high branch: the promoted tier reached routing, the gateway read it, and
       # the process ended on the escalated outcome.
@@ -65,7 +69,11 @@ defmodule AshBpmn.AshCallTest do
       subject = create_test_subject!("ash_call_low_subject", amount: 10)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "ash_call_low", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "ash_call_low",
+          subject: subject
+        )
 
       assert instance.status == :completed
       assert instance.outcome == "approved"
@@ -79,6 +87,7 @@ defmodule AshBpmn.AshCallTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "ash_call_create",
           subject: subject
         )
@@ -104,6 +113,7 @@ defmodule AshBpmn.AshCallTest do
       # the call. If this completes, the scope travelled.
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "ash_call_guarded",
           subject: subject
         )
@@ -131,6 +141,7 @@ defmodule AshBpmn.AshCallTest do
 
       assert_raise RuntimeError, ~r/ash:call/, fn ->
         AshBpmn.start_instance!(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "ash_call_failing",
           subject: subject
         )
@@ -148,6 +159,7 @@ defmodule AshBpmn.AshCallTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "ash_call_legacy",
           subject: subject
         )
