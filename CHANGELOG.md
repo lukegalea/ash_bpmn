@@ -12,6 +12,8 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 ## [Unreleased]
 
+- Require ash 3.39.1 and update ash_sql and yaml_elixir, clearing EEF-CVE-2026-126333, EEF-CVE-2026-135701, EEF-CVE-2026-137159, EEF-CVE-2026-140867 (ash), EEF-CVE-2026-128360 (ash_sql) and EEF-CVE-2026-140436 (yaml_elixir).
+
 Requires Elixir 1.20 or later.
 
 Nothing has been released yet. Everything below is the initial body of work.
