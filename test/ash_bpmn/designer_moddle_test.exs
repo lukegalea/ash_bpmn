@@ -31,6 +31,11 @@ defmodule AshBpmn.DesignerModdleTest do
     assert "schedule" in type_properties("TaskConfig")
   end
 
+  test "the process recurrence is declared" do
+    assert "key" in type_properties("Recurrence")
+    assert "mode" in type_properties("Recurrence")
+  end
+
   @tag :node
   test "a bpmn-moddle round trip keeps every timer and schedule attribute" do
     {output, status} =

@@ -20,6 +20,20 @@ Nothing has been released yet. Everything below is the initial body of work.
 
 ### Features:
 
+- **A recurring process supersedes its own open run.** A process can declare
+  `<ash:recurrence key="..." mode="supersede"/>` on the process element. A new
+  instance then supersedes the earlier instances still running for the same
+  process key, tenant and key value (FEEL over the subject, evaluated at start),
+  in the start's own transaction: each becomes `:superseded` with
+  `superseded_by_instance_id`, its open tasks are cancelled with a
+  `:task_cancelled` event carrying the reason and the new run, its call-activity
+  children are cancelled, and it gets an `:instance_superseded` event. A run
+  with a claimed task is left running and listed in the new run's
+  `:instance_started` event. A failed start supersedes nothing, and a null key
+  refuses the start. Instances now carry `process_key` and `recurrence_key`
+  (new columns; a host runs `mix ash.codegen`). The designer keeps the element
+  on save.
+
 - **A timer's moment comes from data (DESIGN.md §11.3, §11.4).** `ash:timer`
   takes `duration` (an ISO 8601 literal or a FEEL expression beginning `=`) and
   `date` (an expression returning a date and time with an offset), and BPMN

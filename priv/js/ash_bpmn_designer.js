@@ -44,6 +44,7 @@ import './ash_bpmn.css';
 //   Timer        attrs: kind, minutes?, hours?, days?, duration?, date?, cycle?,
 //                       signal?, ifPast?, until?   (DESIGN.md §11.3, §11.4)
 //   Schedule     attrs: due?, followUp?            (DESIGN.md §11.5)
+//   Recurrence   attrs: key, mode                  (on the process)
 //
 // The package declares `xml: { tagAlias: 'lowerCase' }`, the same way
 // camunda-bpmn-moddle does. Without it moddle looks for <ash:TaskConfig> and
@@ -214,6 +215,17 @@ export const ashBpmnModdle = {
       properties: [
         { name: 'due', type: 'String', isAttr: true },
         { name: 'followUp', type: 'String', isAttr: true }
+      ]
+    },
+    // A process that runs again and again for the same thing, on the process element: a new
+    // run supersedes the open one with the same key. Registered so bpmn-js keeps it on save;
+    // the panel has no fields for it yet, and carries it through.
+    {
+      name: 'Recurrence',
+      superClass: ['Element'],
+      properties: [
+        { name: 'key', type: 'String', isAttr: true },
+        { name: 'mode', type: 'String', isAttr: true }
       ]
     }
   ]
