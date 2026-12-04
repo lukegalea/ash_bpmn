@@ -60,6 +60,13 @@ defmodule AshBpmn.Resources.Instance do
           index [:superseded_by_instance_id],
             where: "superseded_by_instance_id IS NOT NULL",
             name: "#{unquote(table)}_superseded_by_index"
+
+          # A recurring start looks for the run still open for its key (`ash:recurrence`).
+          # Partial, over the rows that declared a key and are still running: the lookup
+          # happens on every recurring start, and those rows are at most one per key.
+          index [:process_key, :recurrence_key],
+            where: "recurrence_key IS NOT NULL AND status = 'running'",
+            name: "#{unquote(table)}_open_recurrence_index"
         end
       end
 
@@ -99,6 +106,20 @@ defmodule AshBpmn.Resources.Instance do
         end
 
         attribute :correlation_id, :string do
+          public? true
+        end
+
+        # The key of the definition this instance runs, copied at start. An instance pins a
+        # definition by id, and the definition may live where the instance's tenant cannot
+        # read it (a host's shared baseline), so "runs of this process" cannot be asked through
+        # the definition. Nil on instances started before the column existed.
+        attribute :process_key, :string do
+          public? true
+        end
+
+        # What a recurring process (`ash:recurrence`) runs for: its key expression's value at
+        # start. Nil when the process declares no recurrence.
+        attribute :recurrence_key, :string do
           public? true
         end
 
@@ -263,6 +284,8 @@ defmodule AshBpmn.Resources.Instance do
             :subject_type,
             :subject_id,
             :correlation_id,
+            :process_key,
+            :recurrence_key,
             :started_by_id,
             :outcome,
             :definition_id,
