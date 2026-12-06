@@ -70,7 +70,7 @@ defmodule AshBpmn.MixProject do
 
   defp deps do
     [
-      {:ash, "~> 3.0"},
+      {:ash, "~> 3.39"},
       {:ash_postgres, "~> 2.0"},
       # FEEL, the DMN expression language, is what gateway conditions are written in. It
       # replaced a hand-written parser in this package; see `AshBpmn.Feel` for why. The

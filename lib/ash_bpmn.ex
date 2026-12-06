@@ -16,7 +16,7 @@ defmodule AshBpmn do
   alias AshBpmn.Config
   alias AshBpmn.ExecutionContext
   alias AshBpmn.FlightView
-  alias AshBpmn.Runtime.{AdvanceWorker, CallTree, DomainResolver, Oban, Routing, Step}
+  alias AshBpmn.Runtime.{AdvanceWorker, CallTree, DomainResolver, Oban, Recurrence, Routing, Step}
   alias AshBpmn.Scope
 
   # ── Instance lifecycle ───────────────────────────────────────────────────
@@ -77,7 +77,6 @@ defmodule AshBpmn do
   @spec start_instance(module(), keyword()) :: {:ok, map()} | {:error, term()}
   def start_instance(domain, opts) do
     subject = Keyword.get(opts, :subject)
-    actor = Keyword.get(opts, :actor)
 
     if is_nil(subject) and is_nil(opts[:subject_type]) do
       raise ArgumentError, "start_instance/2 needs either :subject or :subject_type/:subject_id"
@@ -92,108 +91,140 @@ defmodule AshBpmn do
         {:error, reason}
 
       {:ok, definition} ->
-        # One step: the instance, its first token, `:instance_started` and the first advance
-        # job commit together, so a start that dies halfway leaves no instance with no token,
-        # and no token with no job to carry it.
-        Step.transaction(resources, fn ->
-          # Create instance
-          instance =
-            resources.instance.create!(
-              %{
-                definition_id: definition.id,
-                subject_type:
-                  (subject && subject.__struct__ |> to_string()) || opts[:subject_type],
-                subject_id: (subject && subject.id) || opts[:subject_id],
-                parent_instance_id: opts[:parent_instance_id],
-                parent_token_id: opts[:parent_token_id],
-                trigger_depth: opts[:trigger_depth] || 0,
-                execution_context: opts[:execution_context],
-                # The actor and the person accountable are not the same thing, and conflating
-                # them breaks two legitimate cases: an engine or system actor has no `:id` at
-                # all and would raise here, and a process started on someone's behalf should
-                # name *them* rather than whatever authority started it. So `:started_by_id`
-                # can be given explicitly, and the actor is only the fallback.
-                #
-                # This is the same distinction a host's audit layer already draws between
-                # `created_by` and `created_on_behalf_by`.
-                started_by_id: Keyword.get(opts, :started_by_id) || actor_id(actor),
-                # The instance has carried a `correlation_id` attribute, and its create action
-                # has accepted one, since the resource was written -- but nothing ever passed
-                # it, so every process was an orphan in the host's trace. A process started by
-                # a request, or by an event, belongs to the operation that started it.
-                correlation_id: Keyword.get(opts, :correlation_id)
-              },
-              Scope.engine(scope)
-            )
+        subject_ref = %{
+          subject_type: (subject && subject.__struct__ |> to_string()) || opts[:subject_type],
+          subject_id: (subject && subject.id) || opts[:subject_id]
+        }
 
-          # Reload instance to get fresh state
-          instance =
-            resources.instance
-            |> Ash.Query.for_read(:read)
-            |> Ash.Query.filter(id == ^instance.id)
-            |> Ash.read_one!(Scope.engine(scope))
-
-          # Create initial token at the start node
-          start_node = definition.graph["start"]
-
-          token =
-            resources.token.create!(
-              %{
-                instance_id: instance.id,
-                node_id: start_node,
-                status: :active
-              },
-              Scope.engine(scope)
-            )
-
-          FlightView.token_moved(instance, token)
-
-          # Record instance_started event
-          resources.process_event.create!(
-            %{
-              instance_id: instance.id,
-              kind: :instance_started,
-              data: %{
-                # The definition's own key rather than the caller's argument: a host that passed
-                # a definition directly never supplied one, and the key on the row is the
-                # authoritative answer either way.
-                "process_key" => definition.key,
-                "definition_version" => definition.version
-              }
-            },
-            Scope.engine(scope)
-          )
-
-          # Enqueue first advance. The tenant rides in the job args because the
-          # worker runs in a different process, quite possibly on a different node
-          # and after a restart -- there is nothing left for it to infer one from.
-          Oban.insert(
-            AdvanceWorker,
-            Scope.to_job_args(scope, %{
-              "instance_id" => instance.id,
-              "token_id" => token.id,
-              "node_id" => start_node
-            })
-          )
-
-          instance
-        end)
-        |> case do
-          # Reloaded after the commit rather than inside it: in inline mode the first advance
-          # runs at the commit, and the caller is owed the state it left behind.
-          {:ok, instance} ->
-            {:ok,
-             resources.instance
-             |> Ash.Query.for_read(:read)
-             |> Ash.Query.filter(id == ^instance.id)
-             |> Ash.read_one!(Scope.engine(scope))}
+        case Recurrence.key(definition, subject_ref, scope) do
+          {:ok, recurrence_key} ->
+            start_in_step(resources, definition, subject_ref, recurrence_key, opts, scope)
 
           {:error, reason} ->
-            {:error, reason}
+            {:error, ArgumentError.exception(reason)}
         end
     end
   rescue
     e -> {:error, e}
+  end
+
+  defp start_in_step(resources, definition, subject_ref, recurrence_key, opts, scope) do
+    actor = Keyword.get(opts, :actor)
+
+    # One step: the instance, its first token, `:instance_started` and the first advance
+    # job commit together, so a start that dies halfway leaves no instance with no token,
+    # and no token with no job to carry it. A recurring start supersedes its earlier open run
+    # inside the same step (`AshBpmn.Runtime.Recurrence`), so a start that fails supersedes
+    # nothing.
+    Step.transaction(resources, fn ->
+      if recurrence_key,
+        do: Recurrence.lock!(resources, scope, definition.key, recurrence_key)
+
+      # Create instance
+      instance =
+        resources.instance.create!(
+          %{
+            definition_id: definition.id,
+            process_key: definition.key,
+            recurrence_key: recurrence_key,
+            subject_type: subject_ref.subject_type,
+            subject_id: subject_ref.subject_id,
+            parent_instance_id: opts[:parent_instance_id],
+            parent_token_id: opts[:parent_token_id],
+            trigger_depth: opts[:trigger_depth] || 0,
+            execution_context: opts[:execution_context],
+            # The actor and the person accountable are not the same thing, and conflating
+            # them breaks two legitimate cases: an engine or system actor has no `:id` at
+            # all and would raise here, and a process started on someone's behalf should
+            # name *them* rather than whatever authority started it. So `:started_by_id`
+            # can be given explicitly, and the actor is only the fallback.
+            #
+            # This is the same distinction a host's audit layer already draws between
+            # `created_by` and `created_on_behalf_by`.
+            started_by_id: Keyword.get(opts, :started_by_id) || actor_id(actor),
+            # The instance has carried a `correlation_id` attribute, and its create action
+            # has accepted one, since the resource was written -- but nothing ever passed
+            # it, so every process was an orphan in the host's trace. A process started by
+            # a request, or by an event, belongs to the operation that started it.
+            correlation_id: Keyword.get(opts, :correlation_id)
+          },
+          Scope.engine(scope)
+        )
+
+      # Reload instance to get fresh state
+      instance =
+        resources.instance
+        |> Ash.Query.for_read(:read)
+        |> Ash.Query.filter(id == ^instance.id)
+        |> Ash.read_one!(Scope.engine(scope))
+
+      # Create initial token at the start node
+      start_node = definition.graph["start"]
+
+      token =
+        resources.token.create!(
+          %{
+            instance_id: instance.id,
+            node_id: start_node,
+            status: :active
+          },
+          Scope.engine(scope)
+        )
+
+      FlightView.token_moved(instance, token)
+
+      recurrence =
+        if recurrence_key,
+          do: %{"recurrence" => Recurrence.supersede_open!(resources, instance, scope)},
+          else: %{}
+
+      # Record instance_started event
+      resources.process_event.create!(
+        %{
+          instance_id: instance.id,
+          kind: :instance_started,
+          data:
+            Map.merge(
+              %{
+                # The definition's own key rather than the caller's argument: a host that
+                # passed a definition directly never supplied one, and the key on the row is
+                # the authoritative answer either way.
+                "process_key" => definition.key,
+                "definition_version" => definition.version
+              },
+              recurrence
+            )
+        },
+        Scope.engine(scope)
+      )
+
+      # Enqueue first advance. The tenant rides in the job args because the
+      # worker runs in a different process, quite possibly on a different node
+      # and after a restart -- there is nothing left for it to infer one from.
+      Oban.insert(
+        AdvanceWorker,
+        Scope.to_job_args(scope, %{
+          "instance_id" => instance.id,
+          "token_id" => token.id,
+          "node_id" => start_node
+        })
+      )
+
+      instance
+    end)
+    |> case do
+      # Reloaded after the commit rather than inside it: in inline mode the first advance
+      # runs at the commit, and the caller is owed the state it left behind.
+      {:ok, instance} ->
+        {:ok,
+         resources.instance
+         |> Ash.Query.for_read(:read)
+         |> Ash.Query.filter(id == ^instance.id)
+         |> Ash.read_one!(Scope.engine(scope))}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   # ── Task operations ──────────────────────────────────────────────────────

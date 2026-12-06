@@ -31,6 +31,9 @@ const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <bpmn2:definitions xmlns:bpmn2="http://www.omg.org/spec/BPMN/20100524/MODEL"
   xmlns:ash="https://github.com/lukegalea/ash_bpmn/ns" id="D" targetNamespace="x">
   <bpmn2:process id="P" isExecutable="true">
+    <bpmn2:extensionElements>
+      <ash:recurrence key="subject.owner_id" mode="supersede"/>
+    </bpmn2:extensionElements>
     <bpmn2:userTask id="Review">
       <bpmn2:extensionElements>
         <ash:taskConfig>
@@ -67,7 +70,8 @@ const expected = [
   'cycle="R3/PT1H"',
   'duration="P3D"',
   '<ash:stub>',
-  'name="approved" from="true"'
+  'name="approved" from="true"',
+  'key="subject.owner_id" mode="supersede"'
 ];
 
 const moddle = new BpmnModdle({ ash: descriptor });

@@ -48,6 +48,9 @@ defmodule AshBpmn.Compiler.Graph do
     {flows, flow_errors} = build_flows(flows_xml, nodes)
     errors = errors ++ flow_errors
 
+    {recurrence, recurrence_errors} = build_recurrence(process_id, process.xml)
+    errors = errors ++ recurrence_errors
+
     if errors != [] do
       {:error, Enum.reverse(errors)}
     else
@@ -73,9 +76,94 @@ defmodule AshBpmn.Compiler.Graph do
         }
       }
 
-      {:ok, graph}
+      {:ok, maybe_put_recurrence(graph, recurrence)}
     end
   end
+
+  # `ash:recurrence` on the process says the process runs again and again for the same thing,
+  # and that a new run replaces the earlier one still open for it:
+  #
+  #     <bpmn2:process id="Process_daily" isExecutable="true">
+  #       <bpmn2:extensionElements>
+  #         <ash:recurrence key="subject.owner_id" mode="supersede"/>
+  #       </bpmn2:extensionElements>
+  #
+  # `key` is FEEL over the subject, evaluated once at start; two runs of the process with the
+  # same key are runs of one recurring thing. `mode` is required and `supersede` is the only
+  # mode: a declaration that does not say what it does would be read two ways. A process that
+  # declares nothing compiles to the graph it always did.
+  @recurrence_attrs ~w(key mode)
+  @recurrence_modes ~w(supersede)
+
+  defp build_recurrence(process_id, process_xml) do
+    ext = Xml.find_extension_elements(process_xml)
+
+    case Xml.find_ash_elements(ext, "recurrence") do
+      [] ->
+        {nil, []}
+
+      [_, _ | _] ->
+        {nil,
+         [Errors.error(process_id, "process '#{process_id}' has more than one ash:recurrence")]}
+
+      [recurrence] ->
+        recurrence_config(process_id, recurrence)
+    end
+  end
+
+  defp recurrence_config(process_id, recurrence) do
+    key = Xml.element_attr(recurrence, "key")
+    mode = Xml.element_attr(recurrence, "mode")
+
+    unknown =
+      recurrence
+      |> Xml.element_attrs()
+      |> Enum.map(fn {name, _} -> name |> String.split(":") |> List.last() end)
+      |> Enum.reject(&(&1 in @recurrence_attrs))
+
+    cond do
+      unknown != [] ->
+        {nil,
+         [
+           Errors.error(
+             process_id,
+             "ash:recurrence on '#{process_id}' has unknown attribute(s) " <>
+               Enum.join(unknown, ", ") <> "; it takes key and mode"
+           )
+         ]}
+
+      blank?(key) ->
+        {nil,
+         [Errors.error(process_id, "ash:recurrence on '#{process_id}' has no key expression")]}
+
+      String.trim(mode || "") not in @recurrence_modes ->
+        {nil,
+         [
+           Errors.error(
+             process_id,
+             ~s(ash:recurrence on '#{process_id}' needs mode="supersede", got ) <> inspect(mode)
+           )
+         ]}
+
+      true ->
+        case AshBpmn.Feel.compile(key) do
+          {:ok, stored} ->
+            {%{"key" => stored, "mode" => String.trim(mode)}, []}
+
+          {:error, reason} ->
+            {nil,
+             [
+               Errors.error(
+                 process_id,
+                 "ash:recurrence key on '#{process_id}' is not valid FEEL: #{reason}"
+               )
+             ]}
+        end
+    end
+  end
+
+  defp maybe_put_recurrence(graph, nil), do: graph
+  defp maybe_put_recurrence(graph, recurrence), do: Map.put(graph, "recurrence", recurrence)
 
   # Mirrors how ash_decisions stamps its engines: the OTP app version at the
   # time of the build, or "unknown" when the app cannot be introspected.

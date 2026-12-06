@@ -12,11 +12,28 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 ## [Unreleased]
 
+- Require ash 3.39.1 and update ash_sql and yaml_elixir, clearing EEF-CVE-2026-126333, EEF-CVE-2026-135701, EEF-CVE-2026-137159, EEF-CVE-2026-140867 (ash), EEF-CVE-2026-128360 (ash_sql) and EEF-CVE-2026-140436 (yaml_elixir).
+
 Requires Elixir 1.20 or later.
 
 Nothing has been released yet. Everything below is the initial body of work.
 
 ### Features:
+
+- **A recurring process supersedes its own open run.** A process can declare
+  `<ash:recurrence key="..." mode="supersede"/>` on the process element. A new
+  instance then supersedes the earlier instances still running for the same
+  process key, tenant, execution context and key value (FEEL over the subject,
+  evaluated at start; a shadow or scenario run never ends a live run),
+  in the start's own transaction: each becomes `:superseded` with
+  `superseded_by_instance_id`, its open tasks are cancelled with a
+  `:task_cancelled` event carrying the reason and the new run, its call-activity
+  children are cancelled, and it gets an `:instance_superseded` event. A run
+  with a claimed task is left running and listed in the new run's
+  `:instance_started` event. A failed start supersedes nothing, and a null key
+  refuses the start. Instances now carry `process_key` and `recurrence_key`
+  (new columns; a host runs `mix ash.codegen`). The designer keeps the element
+  on save.
 
 - **A timer's moment comes from data (DESIGN.md §11.3, §11.4).** `ash:timer`
   takes `duration` (an ISO 8601 literal or a FEEL expression beginning `=`) and

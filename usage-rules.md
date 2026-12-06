@@ -324,6 +324,19 @@ gateway conditions, never in resolver specs, never in the invoker.
     Children, restarts and signals carry their instance's context; never pass a
     child one of its own.
 
+38. **A recurring process says what it recurs for, in the diagram.** A process
+    started on a schedule opens a new instance, and its tasks, every run. Declare
+    `<ash:recurrence key="subject.owner_id" mode="supersede"/>` in the process's
+    `extensionElements` and a new run supersedes the earlier run still open for
+    the same process key, tenant, execution context and key value: it becomes
+    `:superseded`, its open tasks are cancelled with `:task_cancelled` events naming the new run, and the
+    new run's `:instance_started` event lists what it replaced. Key on what one
+    recurring thing is (an owner, an account), never on something every run has
+    afresh: a key every run has its own value for supersedes nothing. A run with a
+    claimed task is left running and named in the new run's event. A key that is
+    null refuses the start. Do not declare it on a process whose runs are each a
+    separate question.
+
 ## Testing
 
 - Engine tests run against real Postgres with the Oban shim in `:inline` mode

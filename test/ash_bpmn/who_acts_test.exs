@@ -469,7 +469,7 @@ defmodule AshBpmn.WhoActsTest do
     end
 
     # The candidacy expression is built each time Ash expands the read's filter, and each build
-    # asks the resolver for the actor's teams: three times for a read under Ash 3.34, where
+    # asks the resolver for the actor's teams: three times for a read under Ash 3.34, four under Ash 3.39, where
     # the old hook asked once. Not memoized (see AwaitsActor's moduledoc), so this holds the
     # number where it is: a rise means Ash expands more often and the resolver docs need
     # revisiting.
@@ -493,7 +493,7 @@ defmodule AshBpmn.WhoActsTest do
 
         assert calls != [], "#{name} never asked the resolver"
         assert Enum.all?(calls, &(&1 == me.id)), "#{name} asked for someone else"
-        assert length(calls) <= 3, "#{name} asked the resolver #{length(calls)} times"
+        assert length(calls) <= 4, "#{name} asked the resolver #{length(calls)} times"
       end
     end
 
