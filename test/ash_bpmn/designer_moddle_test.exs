@@ -31,6 +31,12 @@ defmodule AshBpmn.DesignerModdleTest do
     assert "schedule" in type_properties("TaskConfig")
   end
 
+  test "a service task's stub and its outputs are declared" do
+    assert "output" in type_properties("Stub")
+    assert "name" in type_properties("Output")
+    assert "from" in type_properties("Output")
+  end
+
   test "the process recurrence is declared" do
     assert "key" in type_properties("Recurrence")
     assert "mode" in type_properties("Recurrence")

@@ -14,6 +14,7 @@ defmodule AshBpmn do
 
   alias AshBpmn.Candidacy
   alias AshBpmn.Config
+  alias AshBpmn.ExecutionContext
   alias AshBpmn.FlightView
   alias AshBpmn.Runtime.{AdvanceWorker, CallTree, DomainResolver, Oban, Recurrence, Routing, Step}
   alias AshBpmn.Scope
@@ -67,6 +68,11 @@ defmodule AshBpmn do
       instance's `started_by_id`, so the child is accountable to whoever started the parent.
     * `:trigger_depth` — how many hops produced this instance. Inherited and incremented by
       anything that starts a process from a process; the bound that stops a cycle.
+    * `:execution_context` — `:live`, `:scenario`, `:eval` or `:shadow`
+      (`AshBpmn.ExecutionContext`). Pass `:live` where real work starts. Without one the
+      instance runs, but every service and send task it reaches is refused: an effect is never
+      assumed live. Any other value is refused at the start. A call activity's child and a
+      restart's successor take their instance's context, never one of their own.
   """
   @spec start_instance(module(), keyword()) :: {:ok, map()} | {:error, term()}
   def start_instance(domain, opts) do
@@ -126,6 +132,7 @@ defmodule AshBpmn do
             parent_instance_id: opts[:parent_instance_id],
             parent_token_id: opts[:parent_token_id],
             trigger_depth: opts[:trigger_depth] || 0,
+            execution_context: opts[:execution_context],
             # The actor and the person accountable are not the same thing, and conflating
             # them breaks two legitimate cases: an engine or system actor has no `:id` at
             # all and would raise here, and a process started on someone's behalf should
@@ -344,6 +351,12 @@ defmodule AshBpmn do
 
   Identical to complete_task! but also fires the on_complete action ref
   for standalone approvals (where instance_id is nil).
+
+  Firing it is an effect, so it needs `:execution_context` in `opts`, and it must be `:live`
+  (`AshBpmn.ExecutionContext`); the invoker finds it at `ctx[:execution_context]`. A
+  standalone approval has no process to declare a stub, so any other context, and a missing
+  or unknown one, is refused with `{:error, %AshBpmn.EffectRefused{}}` before the task is
+  completed. A decision that fires nothing needs no context.
   """
   @spec decide!(map(), keyword()) :: map()
   def decide!(task, opts) do
@@ -354,36 +367,52 @@ defmodule AshBpmn do
   def decide(task, opts) do
     outcome = Keyword.fetch!(opts, :outcome)
     actor = Keyword.fetch!(opts, :actor)
+    action_ref = on_complete_action(task, outcome)
 
-    case complete_task(task, opts) do
-      {:ok, completed} ->
-        # Fire on_complete for standalone approvals
-        if completed.instance_id == nil && completed.on_complete != nil &&
-             completed.on_complete != %{} do
-          action_ref = completed.on_complete[to_string(outcome)]
+    with :ok <- standalone_effect_allowed(action_ref, opts[:execution_context]),
+         {:ok, completed} <- complete_task(task, opts) do
+      if action_ref do
+        invoker = Config.action_invoker!()
+        scope = Scope.from_record(completed, opts)
 
-          if action_ref do
-            invoker = Config.action_invoker!()
-            scope = Scope.from_record(completed, opts)
+        subject = AshBpmn.Subject.load(completed, scope)
 
-            subject = AshBpmn.Subject.load(completed, scope)
+        ctx = %{
+          subject: subject,
+          actor: actor,
+          instance: nil,
+          task: completed,
+          assigns: %{"task" => %{"outcome" => outcome}},
+          execution_context: :live
+        }
 
-            ctx = %{
-              subject: subject,
-              actor: actor,
-              instance: nil,
-              task: completed,
-              assigns: %{"task" => %{"outcome" => outcome}}
-            }
+        invoker.invoke(action_ref, ctx)
+      end
 
-            invoker.invoke(action_ref, ctx)
-          end
-        end
+      {:ok, completed}
+    end
+  end
 
-        {:ok, completed}
+  # The action a standalone approval fires for this outcome, or nil: a process task fires
+  # nothing (its process carries on instead), nor does an outcome with no action.
+  defp on_complete_action(%{instance_id: nil, on_complete: %{} = on_complete}, outcome),
+    do: on_complete[to_string(outcome)]
 
-      {:error, _} = err ->
-        err
+  defp on_complete_action(_task, _outcome), do: nil
+
+  defp standalone_effect_allowed(nil, _context), do: :ok
+
+  defp standalone_effect_allowed(action_ref, context) do
+    case ExecutionContext.cast(context) do
+      {:ok, :live} ->
+        :ok
+
+      {:ok, other} ->
+        {:error,
+         %AshBpmn.EffectRefused{action: action_ref, execution_context: other, reason: :not_live}}
+
+      {:error, problem} ->
+        {:error, %AshBpmn.EffectRefused{action: action_ref, reason: problem}}
     end
   end
 
@@ -994,6 +1023,10 @@ defmodule AshBpmn do
     * `:instance` — the instance throwing, when a process is. Its `trigger_depth` is
       inherited and incremented, which is what bounds a signal that starts a process that
       throws a signal.
+    * `:execution_context` — for a signal a host throws from its own code, the context of the
+      work throwing it (`AshBpmn.ExecutionContext`). A process's throw carries its instance's
+      context instead, and this option is ignored. The instances a signal starts run in it;
+      without one, their service tasks are refused.
     * `:tenant` / `:actor` — as everywhere else.
 
   Returns `{:error, :signals_not_installed}` when the host has not registered a signal
@@ -1015,7 +1048,9 @@ defmodule AshBpmn do
           node_id: opts[:node_id],
           # The lap counter. A host throwing a signal from its own code starts at one, because
           # its call is the first hop; a process inherits the depth it was started at.
-          depth: ((instance && instance.trigger_depth) || 0) + 1
+          depth: ((instance && instance.trigger_depth) || 0) + 1,
+          execution_context:
+            if(instance, do: instance.execution_context, else: opts[:execution_context])
         },
         Scope.engine(scope)
       )

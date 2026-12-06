@@ -106,7 +106,11 @@ defmodule AshBpmn.AshLoadTest do
       {:ok, subject} = subject!(60)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, definition: publish!(xml), subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          definition: publish!(xml),
+          subject: subject
+        )
 
       assert reload(instance).status == :completed
       assert invoked?("handle_small")
@@ -143,7 +147,11 @@ defmodule AshBpmn.AshLoadTest do
     {:ok, subject} = subject!(amount)
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: publish!(xml), subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: publish!(xml),
+        subject: subject
+      )
 
     {instance, subject}
   end

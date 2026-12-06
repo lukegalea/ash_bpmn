@@ -33,7 +33,11 @@ defmodule AshBpmn.DefinitionResolutionTest do
       subject = create_test_subject!("res_by_key_subject")
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "res_by_key", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "res_by_key",
+          subject: subject
+        )
 
       assert instance.definition_id == defn.id
     end
@@ -46,7 +50,11 @@ defmodule AshBpmn.DefinitionResolutionTest do
       subject = create_test_subject!("res_by_defn_subject")
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          definition: defn,
+          subject: subject
+        )
 
       assert instance.definition_id == defn.id
     end
@@ -56,7 +64,11 @@ defmodule AshBpmn.DefinitionResolutionTest do
       subject = create_test_subject!("res_by_id_subject")
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, definition_id: defn.id, subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          definition_id: defn.id,
+          subject: subject
+        )
 
       assert instance.definition_id == defn.id
     end
@@ -65,7 +77,10 @@ defmodule AshBpmn.DefinitionResolutionTest do
       subject = create_test_subject!("res_none_subject")
 
       assert {:error, message} =
-               AshBpmn.start_instance(AshBpmn.Test.Domain, subject: subject)
+               AshBpmn.start_instance(AshBpmn.Test.Domain,
+                 execution_context: :live,
+                 subject: subject
+               )
 
       assert message =~ ":process"
       assert message =~ ":definition"
@@ -76,6 +91,7 @@ defmodule AshBpmn.DefinitionResolutionTest do
 
       assert {:error, message} =
                AshBpmn.start_instance(AshBpmn.Test.Domain,
+                 execution_context: :live,
                  definition_id: Ash.UUID.generate(),
                  subject: subject
                )
@@ -90,7 +106,11 @@ defmodule AshBpmn.DefinitionResolutionTest do
       subject = create_test_subject!("res_key_recorded_subject")
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          definition: defn,
+          subject: subject
+        )
 
       [event] = process_events(instance.id, :instance_started)
       assert event.data["process_key"] == "res_key_recorded"
@@ -106,6 +126,7 @@ defmodule AshBpmn.DefinitionResolutionTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "res_correlation",
           subject: subject,
           correlation_id: "corr-abc-123"
@@ -121,6 +142,7 @@ defmodule AshBpmn.DefinitionResolutionTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "res_no_correlation",
           subject: subject
         )
@@ -137,6 +159,7 @@ defmodule AshBpmn.DefinitionResolutionTest do
 
       {:ok, instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "res_loader_default",
           subject: subject
         )
@@ -202,6 +225,7 @@ defmodule AshBpmn.DefinitionResolutionTest do
 
       {:ok, _instance} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: "res_loader_custom",
           subject: subject
         )

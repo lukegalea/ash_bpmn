@@ -19,8 +19,10 @@ defmodule AshBpmn.Runtime.Recurrence do
   ## What "the same recurring thing" is
 
   Two instances are runs of one recurring thing when they run the same process key (any
-  version, any copy of the definition), in the same tenant, and their `key` expression gave
-  the same value at start. The expression is FEEL over the subject, so a host says "per
+  version, any copy of the definition), in the same tenant, in the same execution context
+  (`AshBpmn.ExecutionContext`), and their `key` expression gave the same value at start. A
+  `:scenario`, `:eval` or `:shadow` run never ends a `:live` run's open work, nor the other
+  way round. The expression is FEEL over the subject, so a host says "per
   owner", "per account" or "per subject" in the diagram, and two different keys never touch
   each other. A key that evaluates to null, or to something that is not a string or a number,
   refuses the start: a run that cannot say what it recurs for cannot be told apart from any
@@ -141,6 +143,7 @@ defmodule AshBpmn.Runtime.Recurrence do
         process_key == ^successor.process_key and recurrence_key == ^successor.recurrence_key and
           status == :running and id != ^successor.id
       )
+      |> same_context(successor.execution_context)
       |> Ash.Query.sort(inserted_at: :asc, id: :asc)
       |> Ash.Query.lock(:for_update)
       |> Ash.read!(Scope.engine(scope))
@@ -164,6 +167,13 @@ defmodule AshBpmn.Runtime.Recurrence do
       "left_running_instance_ids" => Enum.reverse(left_running)
     }
   end
+
+  # `== nil` never matches in SQL, and a run with no context is a run (it is refused at its
+  # first effect, but a process with no effects never needs one), so say it with `is_nil`.
+  defp same_context(query, nil), do: Ash.Query.filter(query, is_nil(execution_context))
+
+  defp same_context(query, context),
+    do: Ash.Query.filter(query, execution_context == ^context)
 
   defp claimed?(resources, instances, scope) do
     ids = Enum.map(instances, & &1.id)

@@ -194,6 +194,15 @@ defmodule AshBpmn.Resources.Instance do
           public? true
         end
 
+        # The execution context the instance runs in (`AshBpmn.ExecutionContext`): set by the
+        # code that started it, inherited by what it starts, and read where a service task
+        # would have an effect. Nullable, and nil is not live: an instance started without a
+        # context runs everything except its effects, which are refused.
+        attribute :execution_context, :atom do
+          constraints one_of: [:live, :scenario, :eval, :shadow]
+          public? true
+        end
+
         # The restart link, and the only two columns a supersede adds.
         #
         # A superseded instance keeps everything it had -- its tokens, its events, its tasks --
@@ -291,7 +300,8 @@ defmodule AshBpmn.Resources.Instance do
             :definition_id,
             :trigger_depth,
             :parent_instance_id,
-            :parent_token_id
+            :parent_token_id,
+            :execution_context
           ]
         end
 

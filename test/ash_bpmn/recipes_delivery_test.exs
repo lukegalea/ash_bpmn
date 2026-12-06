@@ -327,6 +327,92 @@ defmodule AshBpmn.RecipesDeliveryTest do
     end
   end
 
+  # ── Execution context ─────────────────────────────────────────────────
+
+  describe "execution context" do
+    setup do
+      AshBpmn.Test.Invoker.clear_calls()
+      :ok
+    end
+
+    # The refusals first: an event that carries no usable context starts an instance whose
+    # service task is refused. Its write is not presumed live.
+    for {label, metadata} <- [
+          {"missing", %{"execution_context" => nil}},
+          {"unknown", %{"execution_context" => "sandbox"}},
+          {"not a string or a context", %{"execution_context" => %{"nested" => "live"}}}
+        ] do
+      test "an event whose context is #{label} starts an instance that reaches nothing" do
+        publish_definition!(@acme, "onboarding_sweep")
+        sub = subscribe!(@acme, "ctx", %{})
+
+        TriggerTest.EventSource.append!(@acme, %{metadata: unquote(Macro.escape(metadata))})
+        sweep!(@acme)
+
+        assert [%{status: :started, instance_id: id}] = dispatches!(@acme, sub.id)
+        instance = instance!(id)
+        assert instance.execution_context == nil
+        assert instance.status == :failed
+        assert AshBpmn.Test.Invoker.recorded_calls() == []
+      end
+    end
+
+    test "an event made in a scenario starts a scenario" do
+      publish_definition!(@acme, "onboarding_sweep")
+      sub = subscribe!(@acme, "ctx", %{})
+
+      TriggerTest.EventSource.append!(@acme, %{metadata: %{"execution_context" => "scenario"}})
+      sweep!(@acme)
+
+      assert [%{instance_id: id}] = dispatches!(@acme, sub.id)
+      assert instance!(id).execution_context == :scenario
+      assert AshBpmn.Test.Invoker.recorded_calls() == []
+    end
+
+    test "a live event starts live work" do
+      publish_definition!(@acme, "onboarding_sweep")
+      sub = subscribe!(@acme, "ctx", %{})
+
+      TriggerTest.EventSource.append!(@acme, %{metadata: %{"execution_context" => "live"}})
+      sweep!(@acme)
+
+      assert [%{instance_id: id}] = dispatches!(@acme, sub.id)
+      assert instance!(id).execution_context == :live
+      assert instance!(id).status == :completed
+    end
+
+    test "a signal's own context outranks the metadata of the row that carries it" do
+      publish_definition!(@acme, "onboarding_sweep")
+
+      sub =
+        Subscription.create!(
+          %{
+            key: "heard",
+            kind: :signal,
+            signal_name: "ping",
+            match_resource:
+              AshBpmn.Resources.Subscription.ResourceName.short(AshBpmn.TenantTest.Signal),
+            process_key: "onboarding_sweep"
+          },
+          engine_scope(@acme)
+        )
+
+      thrown =
+        TriggerTest.EventSource.append!(@acme, %{
+          resource: AshBpmn.TenantTest.Signal,
+          action: :emit,
+          data: %{"name" => "ping", "depth" => 1, "execution_context" => "shadow"},
+          metadata: %{"execution_context" => "live"}
+        })
+
+      replay!(@acme, thrown, [sub])
+
+      assert [%{status: :started, instance_id: id}] = dispatches!(@acme, sub.id)
+      assert instance!(id).execution_context == :shadow
+      assert AshBpmn.Test.Invoker.recorded_calls() == []
+    end
+  end
+
   # ── d. Re-drive ───────────────────────────────────────────────────────
 
   describe "re-drive" do

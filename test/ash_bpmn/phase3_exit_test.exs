@@ -132,6 +132,7 @@ defmodule AshBpmn.Phase3ExitTest do
   defp start_expiry! do
     {:ok, instance} =
       AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
         definition: publish!("expiry_routing.bpmn"),
         subject: subject!()
       )
@@ -151,6 +152,7 @@ defmodule AshBpmn.Phase3ExitTest do
 
     {:ok, instance} =
       AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
         definition: publish!("message_catch.bpmn"),
         subject: subject
       )

@@ -192,6 +192,15 @@ defmodule AshBpmn.Resources.Signal do
           public? true
         end
 
+        # The execution context of what threw it, carried to the instances it starts the way
+        # `depth` is (`AshBpmn.ExecutionContext`). On the row for the same reason: the payload
+        # is the modeller's, and a modeller must not be able to make a signal more live than
+        # the process that threw it.
+        attribute :execution_context, :atom do
+          constraints one_of: [:live, :scenario, :eval, :shadow]
+          public? true
+        end
+
         if unquote(tenant?) do
           attribute :organization_id, :uuid do
             allow_nil? false
@@ -211,7 +220,7 @@ defmodule AshBpmn.Resources.Signal do
         # would leave dispatch rows pointing at nothing.
         create :emit do
           primary? true
-          accept [:name, :payload, :instance_id, :node_id, :depth]
+          accept [:name, :payload, :instance_id, :node_id, :depth, :execution_context]
         end
       end
 

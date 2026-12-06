@@ -222,10 +222,18 @@ defmodule AshBpmn.ServiceTaskFailureTest do
     {:ok, subject} = AshBpmn.Test.Subject.create!(%{name: "stf", amount: 0, is_privileged: false})
 
     if opts[:raise?] do
-      AshBpmn.start_instance!(AshBpmn.Test.Domain, definition: defn, subject: subject)
+      AshBpmn.start_instance!(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject
+      )
     else
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          definition: defn,
+          subject: subject
+        )
 
       instance
     end

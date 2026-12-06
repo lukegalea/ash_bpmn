@@ -152,7 +152,9 @@ defmodule AshBpmn.ApprovalsTest do
       assert claimed.assignee_id == manager_id
 
       # Decide approved
-      {:ok, completed} = AshBpmn.decide(claimed, outcome: :approved, actor: manager)
+      {:ok, completed} =
+        AshBpmn.decide(claimed, outcome: :approved, actor: manager, execution_context: :live)
+
       assert completed.status == :completed
       assert completed.outcome == "approved"
 
@@ -190,7 +192,9 @@ defmodule AshBpmn.ApprovalsTest do
       manager = %{id: manager_id}
 
       {:ok, claimed} = AshBpmn.claim_task(task, actor: manager)
-      {:ok, completed} = AshBpmn.decide(claimed, outcome: :rejected, actor: manager)
+
+      {:ok, completed} =
+        AshBpmn.decide(claimed, outcome: :rejected, actor: manager, execution_context: :live)
 
       assert completed.outcome == "rejected"
 
@@ -320,7 +324,9 @@ defmodule AshBpmn.ApprovalsTest do
       # Complete by delegate
       delegate = %{id: delegate_to_id}
 
-      {:ok, completed} = AshBpmn.decide(delegated, outcome: :approved, actor: delegate)
+      {:ok, completed} =
+        AshBpmn.decide(delegated, outcome: :approved, actor: delegate, execution_context: :live)
+
       assert completed.decided_by_id == delegate_to_id
       assert completed.delegated_from_id == manager_id
     end

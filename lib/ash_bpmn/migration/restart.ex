@@ -66,6 +66,8 @@ defmodule AshBpmn.Migration.Restart do
       a parent waiting forever for an instance that was deliberately stopped.
     * `trigger_depth` — carried, not reset. The depth is the bound that stops a subscription
       cycle, and re-basing it to zero at every restart would hand a cycle a way around it.
+    * `execution_context` — carried. The same work in the same context; a restart is not a
+      way to make a scenario live.
 
   ## What the record says
 
@@ -303,6 +305,7 @@ defmodule AshBpmn.Migration.Restart do
         parent_instance_id: instance.parent_instance_id,
         parent_token_id: instance.parent_token_id,
         trigger_depth: instance.trigger_depth,
+        execution_context: instance.execution_context,
         actor: scope.actor,
         tenant: scope.tenant
       )

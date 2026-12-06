@@ -162,6 +162,15 @@ defmodule AshBpmn.Resources.ProcessEvent do
                         # only for a definition published before the publish-time check.
                         :notice_undelivered,
                         :action_invoked,
+                        # A service or send task outside `:live` answered from the `ash:stub`
+                        # its process declares: nothing was invoked. Carries the context and
+                        # the outputs, so "what would this have done?" is a query.
+                        :action_simulated,
+                        # A service or send task was not run: its instance is not `:live` and
+                        # declares no stub, or its context is missing, unknown or unreadable.
+                        # Written beside the `:action_failed` that fails the instance; carries
+                        # `AshBpmn.EffectRefused`'s reason.
+                        :effect_refused,
                         :action_failed,
                         :instance_completed,
                         # One branch of a parallel process reached an end event while others

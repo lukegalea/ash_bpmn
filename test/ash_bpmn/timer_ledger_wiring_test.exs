@@ -167,7 +167,11 @@ defmodule AshBpmn.TimerLedgerWiringTest do
     defn = publish!("access_request.bpmn", "ledger_#{System.unique_integer([:positive])}")
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject!(true))
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject!(true)
+      )
 
     task =
       HumanTask
@@ -183,7 +187,11 @@ defmodule AshBpmn.TimerLedgerWiringTest do
     defn = publish!("timer_catch.bpmn", "ledgertc_#{System.unique_integer([:positive])}")
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject!(false))
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject!(false)
+      )
 
     instance
   end

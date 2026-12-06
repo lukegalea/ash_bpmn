@@ -134,7 +134,11 @@ defmodule AshBpmn.BusinessRuleTaskTest do
       subject = create_test_subject!("brt_high_subject", amount: 5000)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "brt_high", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "brt_high",
+          subject: subject
+        )
 
       assert instance.status == :completed
       assert instance.outcome == "escalated"
@@ -155,7 +159,11 @@ defmodule AshBpmn.BusinessRuleTaskTest do
       subject = create_test_subject!("brt_low_subject", amount: 10)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "brt_low", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "brt_low",
+          subject: subject
+        )
 
       assert instance.status == :completed
       assert instance.outcome == "approved"
@@ -172,7 +180,11 @@ defmodule AshBpmn.BusinessRuleTaskTest do
       subject = create_test_subject!("brt_event_subject", amount: 5000)
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, process: "brt_event", subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "brt_event",
+          subject: subject
+        )
 
       [event] = process_events(instance.id, :decision_evaluated)
 
@@ -200,7 +212,11 @@ defmodule AshBpmn.BusinessRuleTaskTest do
       subject = create_test_subject!("brt_missing_subject", amount: 5000)
 
       assert_raise RuntimeError, ~r/required signal 'tier'/, fn ->
-        AshBpmn.start_instance!(AshBpmn.Test.Domain, process: "brt_missing", subject: subject)
+        AshBpmn.start_instance!(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "brt_missing",
+          subject: subject
+        )
       end
     end
 
@@ -215,7 +231,11 @@ defmodule AshBpmn.BusinessRuleTaskTest do
       subject = create_test_subject!("brt_nonscalar_subject", amount: 5000)
 
       assert_raise RuntimeError, ~r/not a scalar/, fn ->
-        AshBpmn.start_instance!(AshBpmn.Test.Domain, process: "brt_nonscalar", subject: subject)
+        AshBpmn.start_instance!(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "brt_nonscalar",
+          subject: subject
+        )
       end
     end
 
@@ -226,7 +246,11 @@ defmodule AshBpmn.BusinessRuleTaskTest do
       subject = create_test_subject!("brt_boom_subject", amount: 5000)
 
       assert_raise RuntimeError, ~r/boom/, fn ->
-        AshBpmn.start_instance!(AshBpmn.Test.Domain, process: "brt_boom", subject: subject)
+        AshBpmn.start_instance!(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "brt_boom",
+          subject: subject
+        )
       end
     end
 
@@ -238,7 +262,11 @@ defmodule AshBpmn.BusinessRuleTaskTest do
       subject = create_test_subject!("brt_error_subject", amount: 5000)
 
       assert_raise RuntimeError, ~r/business rule task/, fn ->
-        AshBpmn.start_instance!(AshBpmn.Test.Domain, process: "brt_error", subject: subject)
+        AshBpmn.start_instance!(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "brt_error",
+          subject: subject
+        )
       end
     end
   end

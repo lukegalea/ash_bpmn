@@ -114,6 +114,7 @@ defmodule AshBpmn.PoliciesTest do
 
       assert {:ok, instance} =
                AshBpmn.start_instance(TenantTest.Domain,
+                 execution_context: :live,
                  process: "policy_path",
                  subject: subject,
                  tenant: @tenant

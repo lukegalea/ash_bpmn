@@ -130,7 +130,11 @@ defmodule AshBpmn.MultiInstanceTest do
     {:ok, subject} =
       Subject.create!(%{name: "mi", amount: 0, is_privileged: false, property_ids: ids})
 
-    AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+    AshBpmn.start_instance(AshBpmn.Test.Domain,
+      execution_context: :live,
+      definition: defn,
+      subject: subject
+    )
   end
 
   defp invocations(action) do

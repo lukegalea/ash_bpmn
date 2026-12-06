@@ -1404,6 +1404,9 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
            parent_instance_id: instance.id,
            parent_token_id: ctx[:token] && ctx[:token].id,
            trigger_depth: (instance.trigger_depth || 0) + 1,
+           # The same work broken out runs in the same context: a child is never more live
+           # than its parent (`AshBpmn.ExecutionContext`).
+           execution_context: instance.execution_context,
            started_by_id: instance.started_by_id,
            actor: Map.get(scope, :actor),
            tenant: Map.get(scope, :tenant)

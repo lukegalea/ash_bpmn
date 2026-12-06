@@ -67,7 +67,11 @@ defmodule AshBpmn.TimerTruthTest do
         AshBpmn.Test.Subject.create!(%{name: "truth", amount: 6, is_privileged: false})
 
       {:ok, instance} =
-        AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          definition: defn,
+          subject: subject
+        )
 
       [first] = ledger_for(instance)
       armed_at = first.inserted_at
@@ -269,6 +273,7 @@ defmodule AshBpmn.TimerTruthTest do
 
     {:ok, instance} =
       AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+        execution_context: :live,
         process: key,
         subject: subject,
         tenant: tenant
@@ -366,7 +371,11 @@ defmodule AshBpmn.TimerTruthTest do
       AshBpmn.Test.Subject.create!(%{name: "truth", amount: 0, is_privileged: false})
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, definition: defn, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        definition: defn,
+        subject: subject
+      )
 
     instance
   end

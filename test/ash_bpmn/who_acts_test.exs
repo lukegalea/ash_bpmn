@@ -620,7 +620,11 @@ defmodule AshBpmn.WhoActsTest do
       end
 
     {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.Test.Domain, process: key, subject: subject)
+      AshBpmn.start_instance(AshBpmn.Test.Domain,
+        execution_context: :live,
+        process: key,
+        subject: subject
+      )
 
     HumanTask
     |> Ash.Query.filter(instance_id == ^instance.id and node_id == "ManagerApproval")

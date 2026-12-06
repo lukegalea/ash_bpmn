@@ -95,6 +95,16 @@ defmodule AshBpmn.CallActivityTest do
     assert :child_completed in kinds
   end
 
+  test "the child runs in its parent's execution context, and its effects are judged by it" do
+    {parent, _} = start!(execution_context: :scenario)
+    [child] = children_of(parent)
+
+    assert child.execution_context == :scenario
+    # The child's service task has no stub, so the scenario reaches nothing.
+    refute invoked?("do_something")
+    assert child.status == :failed
+  end
+
   test "the child inherits the depth, so a process that calls itself is bounded" do
     {parent, _} = start!()
     [child] = children_of(parent)
@@ -144,6 +154,7 @@ defmodule AshBpmn.CallActivityTest do
       # child, but not by it: it inherits nothing from the running parent.
       {:ok, direct} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: child_key,
           subject_type: reload(parent).subject_type,
           subject_id: reload(parent).subject_id,
@@ -152,6 +163,7 @@ defmodule AshBpmn.CallActivityTest do
 
       {:ok, unnamed} =
         AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
           process: child_key,
           subject_type: reload(parent).subject_type,
           subject_id: reload(parent).subject_id
@@ -229,6 +241,7 @@ defmodule AshBpmn.CallActivityTest do
 
       assert {:error, message} =
                AshBpmn.start_instance(AshBpmn.Test.Domain,
+                 execution_context: :live,
                  process: child_key,
                  version: 1,
                  subject_type: "Subject",
@@ -338,7 +351,11 @@ defmodule AshBpmn.CallActivityTest do
     {:ok, subject} =
       AshBpmn.Test.Subject.create!(%{name: "ca", amount: 0, is_privileged: true})
 
-    AshBpmn.start_instance(AshBpmn.Test.Domain, definition: parent_defn, subject: subject)
+    AshBpmn.start_instance(AshBpmn.Test.Domain,
+      execution_context: :live,
+      definition: parent_defn,
+      subject: subject
+    )
   end
 
   # ── helpers ──────────────────────────────────────────────────────────────
@@ -369,7 +386,8 @@ defmodule AshBpmn.CallActivityTest do
     {:ok, parent} =
       AshBpmn.start_instance(
         AshBpmn.Test.Domain,
-        [definition: parent_defn, subject: subject] ++ Keyword.take(opts, [:started_by_id])
+        [execution_context: :live, definition: parent_defn, subject: subject] ++
+          Keyword.take(opts, [:started_by_id])
       )
 
     parent
@@ -416,7 +434,11 @@ defmodule AshBpmn.CallActivityTest do
     {:ok, parent} =
       AshBpmn.start_instance(
         AshBpmn.Test.Domain,
-        [definition: parent_defn, subject: subject] ++ Keyword.take(opts, [:started_by_id])
+        [
+          execution_context: Keyword.get(opts, :execution_context, :live),
+          definition: parent_defn,
+          subject: subject
+        ] ++ Keyword.take(opts, [:started_by_id])
       )
 
     {parent, child_key}
