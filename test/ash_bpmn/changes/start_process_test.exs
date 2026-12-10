@@ -170,8 +170,11 @@ defmodule AshBpmn.Changes.StartProcessTest do
       :ok
     end
 
+    # `Subject` has no tenant attribute, so the changeset is the only place its tenant can come
+    # from. (`TenantSubject` copies the changeset's tenant into its attribute, so a test on it
+    # cannot tell the two sources apart.)
     test "comes from the changeset" do
-      TenantSubject.open!(%{name: "a"}, tenant: @acme)
+      Subject.open_defaults!(%{name: "a"}, tenant: @acme)
 
       assert [%{organization_id: @acme}] = tenant_instances(@acme)
     end

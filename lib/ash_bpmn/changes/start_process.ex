@@ -37,8 +37,13 @@ defmodule AshBpmn.Changes.StartProcess do
       four fails the action; it is never replaced by this option.
 
   The tenant is the changeset's, or else the value of the record's multitenancy attribute.
-  The instance starts in the first configured domain that has the BPMN resources
-  (`AshBpmn.Runtime.DomainResolver.domain!/0`).
+  The instance starts in the first configured domain that has the BPMN resources, the one the
+  task operations use.
+
+  The action's transaction is wrapped so that the first step of the process waits for it to
+  commit. Ash logs a warning when an action with such a wrapper is called inside another
+  transaction, so call these actions at the top level, or silence the warning as the host
+  chooses. A bulk create or update of such an action runs one record at a time.
 
   An update action that uses this change needs `require_atomic? false`, as with any change
   that runs after the action.

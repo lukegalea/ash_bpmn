@@ -75,12 +75,7 @@ defmodule AshBpmn.Runtime.DomainResolver do
     end
   end
 
-  @doc """
-  The first configured domain that has all six core BPMN resources, or raises.
-
-  The domain a facade call that is given none runs against: `resolve!/1` with `nil` takes its
-  resources from it, and `AshBpmn.Changes.StartProcess` starts its instances in it.
-  """
+  @doc false
   @spec domain!() :: module()
   def domain! do
     Enum.find(domains(), fn domain ->

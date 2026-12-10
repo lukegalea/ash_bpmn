@@ -21,54 +21,13 @@ defmodule AshBpmn.StartProcessSupport do
     end
   end
 
-  # Runs after `StartProcess` in the action's transaction, and reports what it can see there.
-  defmodule Probe do
-    @moduledoc false
-    use Ash.Resource.Change
-
-    require Ash.Query
-
-    @impl true
-    def change(changeset, _opts, _context) do
-      # The action runs in the caller's process, so the test is `self()`.
-      Ash.Changeset.after_action(changeset, fn _changeset, record ->
-        send(self(), {:probe, probe(record)})
-        {:ok, record}
-      end)
-    end
-
-    defp probe(record) do
-      instances =
-        AshBpmn.Test.Instance
-        |> Ash.Query.for_read(:read)
-        |> Ash.Query.filter(subject_id == ^record.id)
-        |> Ash.read!(authorize?: false)
-
-      %{
-        in_transaction?: Ash.DataLayer.in_transaction?(record.__struct__),
-        instances: length(instances),
-        invoked: length(AshBpmn.Test.Invoker.recorded_calls())
-      }
-    end
-  end
-
-  defmodule Fail do
-    @moduledoc false
-    use Ash.Resource.Change
-
-    @impl true
-    def change(changeset, _opts, _context) do
-      Ash.Changeset.after_action(changeset, fn _changeset, _record ->
-        {:error, Ash.Error.Changes.InvalidChanges.exception(message: "refused after the start")}
-      end)
-    end
-  end
-
   defmodule Subject do
     @moduledoc false
     use Ash.Resource,
       domain: AshBpmn.StartProcessSupport.Domain,
       data_layer: AshPostgres.DataLayer
+
+    require Ash.Query
 
     postgres do
       table "bpmn_start_subjects"
@@ -129,7 +88,12 @@ defmodule AshBpmn.StartProcessSupport do
         change {AshBpmn.Changes.StartProcess,
                 process: "start_process.test", execution_context: :live}
 
-        change AshBpmn.StartProcessSupport.Fail
+        change fn changeset, _context ->
+          Ash.Changeset.after_action(changeset, fn _changeset, _record ->
+            {:error,
+             Ash.Error.Changes.InvalidChanges.exception(message: "refused after the start")}
+          end)
+        end
       end
 
       create :open_then_probe do
@@ -138,7 +102,28 @@ defmodule AshBpmn.StartProcessSupport do
         change {AshBpmn.Changes.StartProcess,
                 process: "start_process.test", execution_context: :live}
 
-        change AshBpmn.StartProcessSupport.Probe
+        # Runs after the start, in the action's transaction; the action runs in the caller's
+        # process, so the test is `self()`.
+        change fn changeset, _context ->
+          Ash.Changeset.after_action(changeset, fn _changeset, record ->
+            instances =
+              AshBpmn.Test.Instance
+              |> Ash.Query.for_read(:read)
+              |> Ash.Query.filter(subject_id == ^record.id)
+              |> Ash.read!(authorize?: false)
+
+            send(self(), {
+              :probe,
+              %{
+                in_transaction?: Ash.DataLayer.in_transaction?(record.__struct__),
+                instances: length(instances),
+                invoked: length(AshBpmn.Test.Invoker.recorded_calls())
+              }
+            })
+
+            {:ok, record}
+          end)
+        end
       end
 
       update :reopen do

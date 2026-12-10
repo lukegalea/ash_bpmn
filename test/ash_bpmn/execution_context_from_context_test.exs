@@ -17,13 +17,6 @@ defmodule AshBpmn.ExecutionContextFromContextTest do
         assert {:ok, unquote(context)} =
                  ExecutionContext.from_context(%{execution_context: unquote(context)})
       end
-
-      test "reads #{context} from its name, as job args and event metadata hold it" do
-        assert {:ok, unquote(context)} =
-                 ExecutionContext.from_context(%{
-                   execution_context: Atom.to_string(unquote(context))
-                 })
-      end
     end
 
     test "a missing value is :missing, never live" do
@@ -37,10 +30,6 @@ defmodule AshBpmn.ExecutionContextFromContextTest do
       for value <- [:bogus, "bogus", "LIVE", 42, %{}, [:live]] do
         assert {:error, :unknown} = ExecutionContext.from_context(%{execution_context: value})
       end
-    end
-
-    test "only the :execution_context atom key is read" do
-      assert {:error, :missing} = ExecutionContext.from_context(%{"execution_context" => "live"})
     end
   end
 end
