@@ -337,6 +337,38 @@ gateway conditions, never in resolver specs, never in the invoker.
     null refuses the start. Do not declare it on a process whose runs are each a
     separate question.
 
+39. **A sequence with people, waits or decisions is a process, started by
+    `AshBpmn.Changes.StartProcess` on the action that owns it.** The change runs after
+    the record is written, in the action's transaction, so the record and its process
+    commit together, and an unpublished key fails the action with a message naming it.
+    Do not hand-roll `start_instance` in an `after_action`.
+
+        create :open do
+          accept [:name, :case_number]
+
+          change {AshBpmn.Changes.StartProcess,
+                  process: "case.review",
+                  correlation: :case_number,
+                  execution_context: :live}
+        end
+
+    `execution_context:` is required and explicit; an `:execution_context` in the
+    action's context wins, so a scenario or an evaluation that calls the action never
+    starts live work (rule 37). Read an action's context with
+    `AshBpmn.ExecutionContext.from_context/1`, which answers `{:error, :missing}` or
+    `{:error, :unknown}` rather than a guess; never treat either as `:live`. When the
+    start needs more than the four options (a guard on whether the row was inserted, a
+    different actor), write it in the host with `AshBpmn.start_instance/2`.
+40. **A BPMN signal event is not an Ash signal.** A signal throw or catch event
+    (`AshBpmn.Resources.Signal`) is a node in a process: it is stored, delivered to the
+    tokens waiting on it, and replayable from the log. An Ash signal
+    (`Ash.Signals`, a module ending `.Signals`) is an in-process notification between
+    resources, with no buffer. An Ash signal never wakes a parked token: an event that
+    arrives before the token reaches its wait would be lost. To wake a process from
+    another domain's fact, throw a BPMN signal or message, or let a subscription start
+    it from the log (rules 21 and 22). To start a process because an action happened,
+    use `StartProcess` on that action.
+
 ## Testing
 
 - Engine tests run against real Postgres with the Oban shim in `:inline` mode

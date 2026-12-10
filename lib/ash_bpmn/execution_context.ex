@@ -71,6 +71,18 @@ defmodule AshBpmn.ExecutionContext do
   def cast(_context), do: {:error, :unknown}
 
   @doc """
+  The context an action's context map carries, at `:execution_context`.
+
+  Read the way `cast/1` reads a value: a missing key or `nil` is `{:error, :missing}`, and
+  anything that is not one of the four is `{:error, :unknown}`. A caller that gets an error
+  must not make the work live. A host that stamps its audit writes and a change that starts a
+  process read the context through here, so both agree on what counts as one.
+  """
+  @spec from_context(map() | nil) :: {:ok, t()} | {:error, :missing | :unknown}
+  def from_context(%{execution_context: value}), do: cast(value)
+  def from_context(_context), do: {:error, :missing}
+
+  @doc """
   The context an instance runs in.
 
   `:unreadable` when there is no instance, or its `execution_context` is not a value at all:
