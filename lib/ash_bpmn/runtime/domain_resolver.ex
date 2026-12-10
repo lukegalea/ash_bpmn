@@ -58,33 +58,7 @@ defmodule AshBpmn.Runtime.DomainResolver do
   @spec resolve!(module() | String.t() | nil) :: map()
   def resolve!(domain \\ nil)
 
-  def resolve!(nil) do
-    result =
-      Enum.find_value(domains(), fn domain ->
-        try do
-          case AshBpmn.Resources.for_domain(domain) do
-            {:ok, mapping} -> mapping
-            {:error, _, _} -> nil
-          end
-        rescue
-          _ -> nil
-        end
-      end)
-
-    case result do
-      nil ->
-        raise """
-        ash_bpmn: no configured domain has all six BPMN resources.
-
-        Add your BPMN domain to config:
-
-            config :ash_bpmn, ash_domains: [MyApp.Bpmn]
-        """
-
-      mapping ->
-        mapping
-    end
-  end
+  def resolve!(nil), do: resolve!(domain!())
 
   def resolve!(domain) when is_binary(domain) do
     resolve!(existing_module!(domain))
@@ -99,6 +73,30 @@ defmodule AshBpmn.Runtime.DomainResolver do
         raise ArgumentError,
               "ash_bpmn: #{inspect(domain)} is missing #{inspect(missing)}"
     end
+  end
+
+  @doc """
+  The first configured domain that has all six core BPMN resources, or raises.
+
+  The domain a facade call that is given none runs against: `resolve!/1` with `nil` takes its
+  resources from it, and `AshBpmn.Changes.StartProcess` starts its instances in it.
+  """
+  @spec domain!() :: module()
+  def domain! do
+    Enum.find(domains(), fn domain ->
+      try do
+        match?({:ok, _}, AshBpmn.Resources.for_domain(domain))
+      rescue
+        _ -> false
+      end
+    end) ||
+      raise """
+      ash_bpmn: no configured domain has all six BPMN resources.
+
+      Add your BPMN domain to config:
+
+          config :ash_bpmn, ash_domains: [MyApp.Bpmn]
+      """
   end
 
   @doc """
