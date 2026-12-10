@@ -369,6 +369,14 @@ gateway conditions, never in resolver specs, never in the invoker.
     it from the log (rules 21 and 22). To start a process because an action happened,
     use `StartProcess` on that action.
 
+    Two more things carry the word, and neither is a BPMN signal event. A host may
+    keep a domain record of its own that it calls a signal: to this package it is
+    plain data, and it starts or wakes nothing. And the *promoted signals* of rules
+    10 to 12 (`ash:promote`, `ash:signal`) are named scalars lifted onto a token's
+    routing variables: nothing is thrown or delivered. So "signal" means one of four
+    things (a BPMN signal event, an Ash signal, a host's domain record, a promoted
+    token variable); say which.
+
 ## Testing
 
 - Engine tests run against real Postgres with the Oban shim in `:inline` mode
