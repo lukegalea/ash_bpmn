@@ -158,34 +158,42 @@ defmodule AshBpmn.Runtime.SweepWorker do
     age = claim_age(token)
 
     if age >= Config.claim_timeout() do
-      Step.transaction(resources, fn ->
-        opts = Keyword.put(Scope.engine(scope), :rollback_on_error?, false)
+      # The instance before its token, as every other step takes them: the slow worker's holds
+      # the instance and wants the token, and the event written here refers to the instance.
+      locked = {instance.id, scope}
 
-        case resources.token.recover(token, opts) do
-          {:ok, recovered} ->
-            resources.process_event.create!(
-              %{
-                instance_id: instance.id,
-                token_id: token.id,
-                node_id: token.node_id,
-                kind: :sweep_recovered,
-                data: %{
-                  "problem" => "stale_claim",
-                  "claimed_for_seconds" => age,
-                  "attempts" => token.attempts
-                }
-              },
-              Scope.engine(scope)
-            )
+      Step.transaction(
+        resources,
+        fn _instance ->
+          opts = Keyword.put(Scope.engine(scope), :rollback_on_error?, false)
 
-            AshBpmn.FlightView.token_moved(instance, recovered)
-            enqueue_advance(recovered, instance, scope)
-            :recovered
+          case resources.token.recover(token, opts) do
+            {:ok, recovered} ->
+              resources.process_event.create!(
+                %{
+                  instance_id: instance.id,
+                  token_id: token.id,
+                  node_id: token.node_id,
+                  kind: :sweep_recovered,
+                  data: %{
+                    "problem" => "stale_claim",
+                    "claimed_for_seconds" => age,
+                    "attempts" => token.attempts
+                  }
+                },
+                Scope.engine(scope)
+              )
 
-          {:error, _} ->
-            :lost_race
-        end
-      end)
+              AshBpmn.FlightView.token_moved(instance, recovered)
+              enqueue_advance(recovered, instance, scope)
+              :recovered
+
+            {:error, _} ->
+              :lost_race
+          end
+        end,
+        lock: locked
+      )
     end
   end
 

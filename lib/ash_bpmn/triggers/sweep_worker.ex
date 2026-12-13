@@ -89,6 +89,7 @@ defmodule AshBpmn.Triggers.SweepWorker do
   require Logger
 
   alias AshBpmn.Config
+  alias AshBpmn.LockOrder
   alias AshBpmn.Runtime.Oban, as: BpmnOban
   alias AshBpmn.Runtime.Step
   alias AshBpmn.Scope
@@ -172,7 +173,8 @@ defmodule AshBpmn.Triggers.SweepWorker do
   end
 
   @doc """
-  Takes `tenant`'s sweep lock for the rest of the current transaction on `repo`.
+  Takes `tenant`'s sweep lock for the rest of the current transaction on `repo`, after the
+  host's own lock if it has one (`AshBpmn.LockOrder`).
 
   Every write the sweep makes for a tenant holds it, so anything else that runs the funnel
   for that tenant (a re-drive) and takes it too is serialized against the sweep at event
@@ -180,6 +182,7 @@ defmodule AshBpmn.Triggers.SweepWorker do
   """
   @spec lock_tenant(module(), term()) :: :ok
   def lock_tenant(repo, tenant) do
+    :ok = LockOrder.host_lock!(tenant)
     repo.query!("SELECT pg_advisory_xact_lock($1, $2)", [@lock_class, tenant_key(tenant)])
     :ok
   end

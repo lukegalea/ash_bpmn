@@ -280,7 +280,8 @@ defmodule AshBpmn do
     e -> {:error, e}
   end
 
-  defp in_step(resources, nil, _scope, fun), do: Step.transaction(resources, fun)
+  defp in_step(resources, nil, scope, fun),
+    do: Step.transaction(resources, fun, lock: {nil, scope})
 
   defp in_step(resources, instance_id, scope, fun),
     do: Step.transaction(resources, fn _locked -> fun.() end, lock: {instance_id, scope})
@@ -443,7 +444,7 @@ defmodule AshBpmn do
     resources = DomainResolver.resolve!()
     scope = Scope.from_record(task, opts)
 
-    Step.transaction(resources, fn ->
+    in_step(resources, task.instance_id, scope, fn ->
       task = reload_task!(resources, task, scope)
       ensure_candidate!(resources, task, Candidacy.for_actor(actor, scope), scope)
       claim_for!(resources, task, actor, scope)
@@ -701,7 +702,7 @@ defmodule AshBpmn do
     resources = DomainResolver.resolve!()
     scope = Scope.from_record(task, opts)
 
-    Step.transaction(resources, fn ->
+    in_step(resources, task.instance_id, scope, fn ->
       task = reload_task!(resources, task, scope)
 
       if task.status == :claimed do

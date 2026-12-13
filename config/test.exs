@@ -14,7 +14,7 @@ config :ash_bpmn, AshBpmn.TestRepo,
   # MIX_TEST_PARTITION keeps concurrent checkouts sharing one cluster apart.
   database: "ash_bpmn_test#{System.get_env("MIX_TEST_PARTITION")}",
   pool: Ecto.Adapters.SQL.Sandbox,
-  pool_size: System.schedulers_online()
+  pool_size: max(System.schedulers_online(), 8)
 
 # Test-support values for the behaviours and domain discovery. A host app sets
 # its own; these live here (test-only) so nothing leaks into consuming apps.
