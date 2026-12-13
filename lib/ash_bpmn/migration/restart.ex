@@ -109,7 +109,7 @@ defmodule AshBpmn.Migration.Restart do
   """
 
   alias AshBpmn.Migration.Classifier
-  alias AshBpmn.Runtime.DomainResolver
+  alias AshBpmn.Runtime.{DomainResolver, Step}
   alias AshBpmn.Scope
   alias AshBpmn.StateExport
 
@@ -271,10 +271,19 @@ defmodule AshBpmn.Migration.Restart do
   # successor is started before the link is written, because a link to an instance that does
   # not exist is worse than no link; and the supersede comes last, so a failure anywhere leaves
   # the old instance running rather than leaving two instances doing one case's work.
+  #
+  # The instance is locked first, as every step locks it, so a task completed or a token
+  # advanced at the same moment is waited for, and an instance that stopped running meanwhile
+  # is refused as it would have been before.
   defp transact(resources, domain, instance, target, scope) do
-    Ash.transaction(
-      [resources.instance, resources.token, resources.human_task, resources.process_event],
-      fn ->
+    Step.transaction(
+      resources,
+      fn instance ->
+        case refuse_unless_running(instance) do
+          :ok -> :ok
+          {:error, reason} -> Step.rollback(resources, reason)
+        end
+
         decision = decide(resources, domain, instance, target, scope)
 
         :ok = AshBpmn.halt_instance_work(resources, instance, :instance_superseded, scope)
@@ -288,9 +297,19 @@ defmodule AshBpmn.Migration.Restart do
         record!(resources, successor.id, :instance_restarted, decision, scope)
 
         %{superseded: superseded, successor: successor, decision: decision}
-      end
+      end,
+      lock: {instance.id, scope}
     )
+    |> with_successor_reloaded(scope)
   end
+
+  # After the commit, as `AshBpmn.start_instance/2` answers: in inline mode the successor's
+  # first step has run by then, and the caller is owed the state it left behind.
+  defp with_successor_reloaded({:ok, %{successor: successor} = result}, scope) do
+    {:ok, %{result | successor: Ash.reload!(successor, Scope.engine(scope))}}
+  end
+
+  defp with_successor_reloaded({:error, reason}, _scope), do: {:error, reason}
 
   # `start_instance/2` rescues and returns its error, so a failure here would otherwise be a
   # value the transaction happily commits around. Raising is what rolls it back.

@@ -12,6 +12,8 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 ## [Unreleased]
 
+- Add `config :ash_bpmn, host_lock: {module, function, args}`, for a host whose writes take a lock of their own, such as an audit log written in order. The engine takes that lock before any of its own (`AshBpmn.LockOrder`), so a step and a host transaction that has already written something no longer deadlock on an instance, a draft definition, a recurrence key or the sweep's lock (`40P01`). Nothing is configured by default, and then no lock is added.
+- Claiming and delegating a task, taking back a stale claim and restarting an instance lock the instance first, as every other step does. A claim that met a completion of the same task, and a sweep that met the slow worker it was recovering from, could deadlock. A restart whose instance stopped running while it waited is refused.
 - Add `AshBpmn.Changes.StartProcess`, an `after_action` change that starts a published process with the action's record as its subject, in the action's transaction. Options: `process:`, `correlation:`, `started_by:` and a required `execution_context:` that an action's own context value overrides. Additive.
 - Add `AshBpmn.ExecutionContext.from_context/1`, which reads the execution context from an action's context map and answers `{:error, :missing}` or `{:error, :unknown}` for anything that is not one of the four. Additive.
 - Require ash 3.39.1 and update ash_sql and yaml_elixir, clearing EEF-CVE-2026-126333, EEF-CVE-2026-135701, EEF-CVE-2026-137159, EEF-CVE-2026-140867 (ash), EEF-CVE-2026-128360 (ash_sql) and EEF-CVE-2026-140436 (yaml_elixir).

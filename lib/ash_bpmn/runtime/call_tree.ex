@@ -19,6 +19,9 @@ defmodule AshBpmn.Runtime.CallTree do
   # on it. In this order the parent waits for the child's step to commit, finds the child no
   # longer running, and skips it -- and then its own claim loses, because the child's
   # completion already woke the token.
+  #
+  # Both run inside a step, which has taken the host's lock (`AshBpmn.LockOrder`) and the
+  # parent's row before these.
 
   require Ash.Query
 

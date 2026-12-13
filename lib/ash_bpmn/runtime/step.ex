@@ -35,6 +35,9 @@ defmodule AshBpmn.Runtime.Step do
   on the instance, the second asks after the first has committed. Only the writes are
   serialized: the host work each branch's node does still runs concurrently.
 
+  A host that takes a lock of its own with every write (an audit log written in order) has that
+  one taken before the instance's: see `AshBpmn.LockOrder`.
+
   ## After commit
 
   Two things must not happen until the step has committed, and `after_commit/1` defers them:
@@ -63,7 +66,7 @@ defmodule AshBpmn.Runtime.Step do
 
   require Ash.Query
 
-  alias AshBpmn.Scope
+  alias AshBpmn.{LockOrder, Scope}
 
   @depth {__MODULE__, :depth}
   @pending {__MODULE__, :after_commit}
@@ -77,9 +80,11 @@ defmodule AshBpmn.Runtime.Step do
 
   Options:
 
-    * `:lock` -- `{instance_id, scope}`: lock that instance's row `FOR UPDATE` before
-      running `fun`, and pass the locked instance to it (`fun` is then arity 1). A missing
-      instance rolls back with `:instance_gone`.
+    * `:lock` -- `{instance_id, scope}`: take the host's lock for the scope's tenant, if it
+      has one (`AshBpmn.LockOrder`), then that instance's row `FOR UPDATE`, before running
+      `fun`, and pass the locked instance to it (`fun` is then arity 1). A missing instance
+      rolls back with `:instance_gone`. `{nil, scope}` takes the host's lock only, for a step
+      that has no instance to lock, and `fun` is then arity 0.
   """
   @spec transaction(map(), (-> term()) | (map() -> term()), keyword()) ::
           {:ok, term()} | {:error, term()}
@@ -164,7 +169,14 @@ defmodule AshBpmn.Runtime.Step do
 
   defp run(_resources, fun, nil) when is_function(fun, 0), do: fun.()
 
+  defp run(_resources, fun, {nil, scope}) when is_function(fun, 0) do
+    :ok = LockOrder.host_lock!(scope.tenant)
+    fun.()
+  end
+
   defp run(resources, fun, {instance_id, scope}) when is_function(fun, 1) do
+    :ok = LockOrder.host_lock!(scope.tenant)
+
     case lock_instance(resources, instance_id, scope) do
       nil -> rollback(resources, :instance_gone)
       instance -> fun.(instance)

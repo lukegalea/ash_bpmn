@@ -207,7 +207,8 @@ config :ash_bpmn,
   assignment_resolver: MyApp.Bpmn.Resolver,   # required for user tasks (module impl'ing behaviour)
   action_invoker: MyApp.Bpmn.Invoker,         # required for service tasks
   queue: :bpmn,                               # Oban queue for advance/timer jobs (default :bpmn)
-  max_attempts: 5                             # advance job attempts before instance :failed
+  max_attempts: 5,                            # advance job attempts before instance :failed
+  host_lock: {MyApp.Audit, :lock!, []}        # optional: your own lock, taken before the engine's (AshBpmn.LockOrder)
 ```
 
 Read via `AshBpmn.Config.assignment_resolver!/0` etc. (raise with instructive message

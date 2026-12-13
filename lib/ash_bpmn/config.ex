@@ -255,6 +255,18 @@ defmodule AshBpmn.Config do
     Application.get_env(:ash_bpmn, :pubsub_server)
   end
 
+  @doc """
+  The function that takes the host's own lock, as `{module, function, args}`, or `nil`.
+
+  For a host that takes a lock with every write to an engine resource, as an audit log written
+  in order does. It is called with the tenant before `args`, in the transaction and before the
+  engine locks a row. See `AshBpmn.LockOrder`.
+
+      config :ash_bpmn, host_lock: {MyApp.Audit, :lock!, []}
+  """
+  @spec host_lock() :: {module(), atom(), [term()]} | nil
+  def host_lock, do: Application.get_env(:ash_bpmn, :host_lock)
+
   # ── Triggers extension ────────────────────────────────────────────────────
 
   @doc """

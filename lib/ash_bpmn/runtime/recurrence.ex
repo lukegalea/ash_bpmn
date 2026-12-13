@@ -60,6 +60,7 @@ defmodule AshBpmn.Runtime.Recurrence do
   require Ash.Query
 
   alias AshBpmn.Feel
+  alias AshBpmn.LockOrder
   alias AshBpmn.Runtime.CallTree
   alias AshBpmn.Scope
   alias AshBpmn.Subject
@@ -117,11 +118,12 @@ defmodule AshBpmn.Runtime.Recurrence do
   defp normalize(_value), do: :error
 
   @doc """
-  Takes the key's advisory lock for the rest of the current transaction. Call it inside the
-  start's transaction, before reading the open runs.
+  Takes the key's advisory lock for the rest of the current transaction, after the host's own
+  (`AshBpmn.LockOrder`). Call it inside the start's transaction, before reading the open runs.
   """
   @spec lock!(map(), Scope.t(), String.t(), String.t()) :: :ok
   def lock!(resources, scope, process_key, key) do
+    :ok = LockOrder.host_lock!(scope.tenant)
     repo = AshPostgres.DataLayer.Info.repo(resources.instance)
     hash = {scope.tenant, process_key, key} |> :erlang.term_to_binary() |> :erlang.crc32()
     hash = if hash >= 0x80000000, do: hash - 0x1_0000_0000, else: hash

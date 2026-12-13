@@ -300,9 +300,9 @@ defmodule AshBpmn.Runtime.TimerWorker do
 
   # A firing's writes run as one step under the instance's lock, the lock a completion, a
   # cancel, a claim and `reschedule_timers/2` also take. A standalone approval has no instance,
-  # and its step locks nothing.
-  defp locked_step(%{instance_id: nil}, resources, _scope, fun),
-    do: Step.transaction(resources, fun)
+  # and its step takes only the host's own lock, if it has one.
+  defp locked_step(%{instance_id: nil}, resources, scope, fun),
+    do: Step.transaction(resources, fun, lock: {nil, scope})
 
   defp locked_step(%{instance_id: id}, resources, scope, fun),
     do: Step.transaction(resources, fn _locked -> fun.() end, lock: {id, scope})

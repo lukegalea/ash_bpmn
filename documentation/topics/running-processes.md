@@ -483,6 +483,28 @@ Starting an instance, completing a task, and the timer, boundary-timer and
 catch-timer wakes are steps in the same sense. A wake's claim of a parked token
 is inside its step, so a wake that fails leaves the token parked for the retry.
 
+### If your writes take a lock of their own
+
+Some hosts take a lock with every write: an audit log written in order takes the
+tenant's lock, writes the event, and then the row. A step locks its instance
+before it writes, so on such a host it would take the two the other way round.
+One transaction holds the instance and wants your lock; another, which has
+already written something, holds your lock and wants the instance; and Postgres
+ends one of them with `40P01`.
+
+Name the function that takes your lock, and the engine takes it first:
+
+```elixir
+config :ash_bpmn, host_lock: {MyApp.Audit, :lock!, []}
+```
+
+It is called as `MyApp.Audit.lock!(tenant)` in the engine's transaction, before
+the engine locks anything: in every step, in a recurring start, in the trigger
+sweep and a re-drive, and when a draft is discarded. It must take the same lock
+your writes take and hold it until the transaction ends
+(`pg_advisory_xact_lock`). Without the setting the engine takes no lock but its
+own. See `AshBpmn.LockOrder`.
+
 ## Failure semantics
 
 A service task error propagates the error to Oban, which retries with backoff up

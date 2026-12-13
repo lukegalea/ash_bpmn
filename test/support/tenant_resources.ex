@@ -31,6 +31,11 @@ defmodule AshBpmn.TenantTest.Instance do
     definition: AshBpmn.TenantTest.Definition,
     table: "tenant_bpmn_instances",
     tenant?: true
+
+  # Test-only: the host's own lock, taken with every write. Off unless a test turns it on.
+  changes do
+    change AshBpmn.Test.Audited, on: [:create, :update, :destroy]
+  end
 end
 
 defmodule AshBpmn.TenantTest.Token do

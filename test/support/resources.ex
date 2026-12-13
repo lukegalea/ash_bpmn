@@ -11,6 +11,11 @@ defmodule AshBpmn.Test.Definition do
     domain: AshBpmn.Test.Domain,
     repo: AshBpmn.TestRepo
 
+  # Test-only: the host's own lock, taken with every write. Off unless a test turns it on.
+  changes do
+    change AshBpmn.Test.Audited, on: [:create, :update, :destroy]
+  end
+
   # Everything, for everyone but an actor marked denied: see `AshBpmn.Test.AuthorCheck`.
   policies do
     bypass AshBpmn.Test.AuthorCheck do
@@ -25,6 +30,11 @@ defmodule AshBpmn.Test.Instance do
     domain: AshBpmn.Test.Domain,
     repo: AshBpmn.TestRepo,
     definition: AshBpmn.Test.Definition
+
+  # Test-only: the host's own lock, taken with every write. Off unless a test turns it on.
+  changes do
+    change AshBpmn.Test.Audited, on: [:create, :update, :destroy]
+  end
 
   policies do
     bypass do
@@ -55,6 +65,11 @@ defmodule AshBpmn.Test.HumanTask do
     instance: AshBpmn.Test.Instance,
     token: AshBpmn.Test.Token,
     task_candidate: AshBpmn.Test.TaskCandidate
+
+  # Test-only: the host's own lock, taken with every write. Off unless a test turns it on.
+  changes do
+    change AshBpmn.Test.Audited, on: [:create, :update, :destroy]
+  end
 
   policies do
     bypass do

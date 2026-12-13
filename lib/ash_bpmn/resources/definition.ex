@@ -395,7 +395,8 @@ defmodule AshBpmn.Resources.Definition.StillDraft do
   @moduledoc false
 
   # Re-reads the row being discarded, locked, inside the action's transaction, and refuses
-  # unless it is still a draft. See the note on the `:discard` action.
+  # unless it is still a draft. See the note on the `:discard` action. The host's own lock
+  # comes before the row's (`AshBpmn.LockOrder`): publishing the draft takes them that way round.
 
   use Ash.Resource.Change
 
@@ -407,6 +408,8 @@ defmodule AshBpmn.Resources.Definition.StillDraft do
   end
 
   defp still_draft(changeset) do
+    :ok = AshBpmn.LockOrder.host_lock!(changeset.tenant)
+
     id = changeset.data.id
     opts = AshBpmn.Scope.engine(AshBpmn.Scope.from_changeset(changeset))
 
