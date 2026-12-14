@@ -11,8 +11,8 @@ defmodule AshBpmn.Runtime.SweepWorker do
 
     * An `:active` token with no live job has been dropped -- its job was cancelled, or
       discarded with its attempts spent before the claim. The advance is enqueued again, once
-      the token has been `:active` for a minute: a retried instance's token is committed a
-      moment before its job.
+      the token has been `:active` for a minute: a host whose Oban uses another repo commits
+      the two a moment apart.
 
     * An `:executing` token with no live job, whose claim is older than
       `AshBpmn.Config.claim_timeout/0`, was claimed by a worker that is gone and left nothing
@@ -72,15 +72,14 @@ defmodule AshBpmn.Runtime.SweepWorker do
   require Ash.Query
   require Logger
 
-  alias AshBpmn.{Config, DefinitionLoader, FlightView, Scope}
-  alias AshBpmn.Runtime.{AdvanceWorker, CatchTimerWorker, Step}
+  alias AshBpmn.{Config, FlightView, Scope}
+  alias AshBpmn.Runtime.{AdvanceWorker, CatchTimerWorker, Reenqueue, Step}
   alias AshBpmn.Runtime.Oban, as: BpmnOban
 
   @batch 200
 
   # How long an `:active` token may be without a job before that means anything. The engine
-  # commits the two together, except in `AshBpmn.retry_instance/2`, and on a host whose Oban
-  # uses another repo.
+  # commits the two together, except on a host whose Oban uses another repo.
   @lost_job_grace_seconds 60
 
   # How long an `executing` job is taken at its word; see the moduledoc.
@@ -269,18 +268,9 @@ defmodule AshBpmn.Runtime.SweepWorker do
   end
 
   defp enqueue_again(resources, token, instance, scope) do
-    case task_outcome(resources, token, instance, scope) do
+    case Reenqueue.outcome(resources, token, instance, scope) do
       {:ok, outcome} ->
-        token = take_back(resources, token, instance, scope)
-
-        args = %{
-          "instance_id" => instance.id,
-          "token_id" => token.id,
-          "node_id" => token.node_id
-        }
-
-        args = if outcome, do: Map.put(args, "task_outcome", outcome), else: args
-        {:ok, _job} = BpmnOban.insert(AdvanceWorker, Scope.to_job_args(scope, args))
+        resources |> take_back(token, instance, scope) |> Reenqueue.insert!(outcome, scope)
         :handed_on
 
       :unknown ->
@@ -314,58 +304,6 @@ defmodule AshBpmn.Runtime.SweepWorker do
     FlightView.token_moved(instance, recovered)
     recovered
   end
-
-  # The outcome of the human task this token came from, which only the lost job carried to the
-  # node after it. A gateway there reads it as `task.outcome`, and without it would take its
-  # default flow: an approval handed on as a refusal.
-  #
-  # A token names the task's own token as its parent, so the answer is on the task. One made
-  # before tokens did is answered by its last job, if Oban still has it. Failing both, with a
-  # task decided on the way here, the outcome may be lost, and a person decides.
-  defp task_outcome(resources, token, instance, scope) do
-    case tasks_before(resources, token, instance, scope) do
-      [] ->
-        {:ok, nil}
-
-      decided ->
-        own = Enum.find(decided, &(&1.token_id == token.parent_token_id))
-
-        cond do
-          token.parent_token_id -> {:ok, outcome_of(own)}
-          args = last_args(token) -> {:ok, args["task_outcome"]}
-          true -> :unknown
-        end
-    end
-  end
-
-  # An expiry decides the task and sends its token on without an outcome.
-  defp outcome_of(nil), do: nil
-  defp outcome_of(%{outcome: "expired", decided_by_id: nil}), do: nil
-  defp outcome_of(%{outcome: outcome}), do: outcome
-
-  defp tasks_before(resources, token, instance, scope) do
-    graph =
-      DefinitionLoader.load!(resources.definition, instance.definition_id, instance, scope).graph
-
-    nodes =
-      for {_id, %{"to" => to, "from" => from}} <- graph["flows"] || %{},
-          to == token.node_id,
-          get_in(graph, ["nodes", from, "type"]) == "userTask",
-          do: from
-
-    if nodes == [] do
-      []
-    else
-      resources.human_task
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(
-        instance_id == ^instance.id and node_id in ^nodes and status == :completed
-      )
-      |> Ash.read!(Scope.engine(scope))
-    end
-  end
-
-  defp last_args(token), do: BpmnOban.last_args(AdvanceWorker, %{"token_id" => token.id})
 
   defp record!(resources, token, instance, scope, data) do
     resources.process_event.create!(

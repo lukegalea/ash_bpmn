@@ -714,6 +714,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
       |> Enum.flat_map(fn
         {:tokens, token_attrs_list} ->
           Enum.map(token_attrs_list, fn attrs ->
+            attrs = Map.put_new(attrs, :parent_token_id, ctx[:token].id)
             token = resources.token.create!(attrs, Scope.engine(scope))
             FlightView.token_moved(ctx[:instance], token)
             {attrs[:node_id], token.id}
@@ -1363,6 +1364,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
           instance_id: parent.id,
           node_id: node_id,
           status: :active,
+          parent_token_id: token.id,
           routing: token.routing || %{}
         },
         Scope.engine(scope)

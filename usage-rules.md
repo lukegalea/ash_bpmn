@@ -195,8 +195,12 @@ gateway conditions, never in resolver specs, never in the invoker.
 24. **Retry is for `:failed`; restart is for a new definition.**
     `AshBpmn.retry_instance/2` resumes a `:failed` instance and re-enqueues the
     tokens the engine gave up on, each with a fresh attempt budget — so fix the
-    cause first, or the retry spends that budget on the same failure. It refuses an
-    `:errored` instance: an error end event is a designed outcome, and its dead
+    cause first, or the retry spends that budget on the same failure. A step after a
+    human task keeps the person's decision. Use the non-bang form where a person
+    presses the button, and show the message: the retry is refused, with nothing
+    changed, when that decision is no longer on record (a token made by an earlier
+    version, its first job pruned) or somebody has retried the instance already. It
+    refuses an `:errored` instance: an error end event is a designed outcome, and its dead
     tokens are branches killed on purpose — start a new instance instead. Moving a
     run onto another definition is `restart_instance/2` (rule 20), not a retry.
 25. **Live token movement needs a `:pubsub_server`.** `AshBpmn.FlightView`
