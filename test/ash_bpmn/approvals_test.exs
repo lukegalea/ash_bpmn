@@ -20,6 +20,81 @@ defmodule AshBpmn.ApprovalsTest do
     :ok
   end
 
+  describe "withdraw_task/2" do
+    defp approval! do
+      creator_id = Ash.UUID.generate()
+      ApprovalSubject.create!(%{name: "Withdrawn", created_by_id: creator_id})
+
+      task =
+        HumanTask
+        |> Ash.Query.filter(node_id == "test_approval" and status == :open)
+        |> Ash.read_one!(authorize?: false)
+
+      {task, %{id: AshBpmn.Test.Resolver.manager_of(creator_id)}}
+    end
+
+    defp events(task) do
+      ProcessEvent
+      |> Ash.Query.filter(task_id == ^task.id)
+      |> Ash.read!(authorize?: false)
+    end
+
+    defp status(task), do: Ash.get!(HumanTask, task.id, authorize?: false).status
+
+    test "cancels the task and its timers, says why, and fires nothing" do
+      {task, manager} = approval!()
+      [_ | _] = task.timer_job_ids
+
+      assert {:ok, %{status: :cancelled}} =
+               AshBpmn.withdraw_task(task, reason: "answered elsewhere")
+
+      events = events(task)
+      assert %{data: data} = Enum.find(events, &(&1.kind == :task_cancelled))
+      assert data == %{"reason" => "answered elsewhere", "cancelled_by_id" => nil}
+      assert %{data: %{"job_ids" => jobs}} = Enum.find(events, &(&1.kind == :timer_cancelled))
+      assert Enum.sort(jobs) == Enum.sort(task.timer_job_ids)
+      assert AshBpmn.Test.Invoker.recorded_calls() == []
+
+      # Nobody can decide it any more.
+      assert {:error, _} = AshBpmn.complete_task(task, outcome: :approved, actor: manager)
+    end
+
+    test "takes a claimed task too, from a stale copy of it, and names who withdrew it" do
+      {task, manager} = approval!()
+      AshBpmn.claim_task!(task, actor: manager)
+
+      assert {:ok, %{status: :cancelled}} =
+               AshBpmn.withdraw_task(task, reason: "not needed", actor: %{id: "SYNTHETIC-1"})
+
+      assert %{data: %{"cancelled_by_id" => "SYNTHETIC-1"}} =
+               task |> events() |> Enum.find(&(&1.kind == :task_cancelled))
+    end
+
+    test "a decided task is refused, and keeps its decision" do
+      {task, manager} = approval!()
+      AshBpmn.complete_task!(task, outcome: :rejected, actor: manager)
+      assert {:error, _} = AshBpmn.withdraw_task(task, reason: "too late")
+      assert status(task) == :completed
+      refute Enum.any?(events(task), &(&1.kind == :task_cancelled))
+    end
+
+    test "a process's task is refused: its process ends it" do
+      {task, _manager} = approval!()
+
+      assert {:error, %ArgumentError{message: message}} =
+               AshBpmn.withdraw_task(%{task | instance_id: Ash.UUID.generate()}, reason: "no")
+
+      assert message =~ "cancel_instance/2"
+      assert status(task) == :open
+    end
+
+    test "a reason is required" do
+      {task, _manager} = approval!()
+      assert {:error, %KeyError{key: :reason}} = AshBpmn.withdraw_task(task, [])
+      assert status(task) == :open
+    end
+  end
+
   describe "RequireApproval change" do
     test "creates approval task and candidates on create" do
       creator_id = Ash.UUID.generate()
