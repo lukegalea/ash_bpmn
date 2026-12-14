@@ -50,6 +50,16 @@ defmodule AshBpmn.Test.Token do
     repo: AshBpmn.TestRepo,
     instance: AshBpmn.Test.Instance
 
+  # An optimistic lock on every update, as a host's base resource may put on all it makes: the
+  # engine must not write a token it read before somebody else's write.
+  attributes do
+    attribute :lock_version, :integer, allow_nil?: false, default: 1
+  end
+
+  changes do
+    change AshBpmn.Test.RowVersion, on: [:update]
+  end
+
   policies do
     bypass do
       authorize_if always()

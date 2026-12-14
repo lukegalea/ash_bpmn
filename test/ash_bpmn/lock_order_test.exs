@@ -183,12 +183,13 @@ defmodule AshBpmn.LockOrderTest do
             File.read!(path) =~ ~r/Ash\.Query\.lock\(|pg_advisory_xact_lock\(/,
             do: path
 
-      # `CallTree`, `AdvanceWorker` and the recovery sweep lock inside a step, which has taken
-      # the host's lock and the instance's. The others take the host's themselves.
+      # `CallTree`, `LiveTokens`, `AdvanceWorker` and the recovery sweep lock inside a step,
+      # which has taken the host's lock and the instance's. The others take the host's themselves.
       assert Enum.sort(locking) == [
                "lib/ash_bpmn/resources/definition.ex",
                "lib/ash_bpmn/runtime/advance_worker.ex",
                "lib/ash_bpmn/runtime/call_tree.ex",
+               "lib/ash_bpmn/runtime/live_tokens.ex",
                "lib/ash_bpmn/runtime/recurrence.ex",
                "lib/ash_bpmn/runtime/step.ex",
                "lib/ash_bpmn/runtime/sweep_worker.ex",
