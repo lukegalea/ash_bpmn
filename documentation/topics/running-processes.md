@@ -222,6 +222,14 @@ recorded on the task row:
   `:action_failed` event with the reason `"no_flow_selected"` names the task.
   `AshBpmn.retry_instance/2` asks again, with a new task and a new deadline.
 
+  A condition on those flows that cannot be evaluated (it runs out of time, or
+  answers with something that is not true or false) may be all right a moment
+  later. The expiry is rolled back, the task stays open, and Oban asks again. When
+  the last of its three attempts fails too, the expiry stands and the instance
+  fails at the task, with an `:action_failed` event that carries the error, the
+  number of attempts and the timer's key. `AshBpmn.retry_instance/2` asks again
+  in the same way.
+
   Values promoted before the task (`routing.<name>`) are kept, as they are when a
   person completes it.
 
