@@ -28,6 +28,7 @@ defmodule AshBpmn.Runtime.TimerWorker do
   alias AshBpmn.Config
   alias AshBpmn.FlightView
   alias AshBpmn.Runtime.DomainResolver
+  alias AshBpmn.Runtime.GiveUp
   alias AshBpmn.Runtime.Notices
   alias AshBpmn.Runtime.Routing
   alias AshBpmn.Runtime.Step
@@ -536,9 +537,31 @@ defmodule AshBpmn.Runtime.TimerWorker do
               "routing" => AshBpmn.Feel.to_feel_value(token.routing || %{})
             }
 
-            case expiry_flow(graph, task.node_id, expr_ctx) do
-              [first_flow | _] ->
-                next_node_id = first_flow["to"]
+            case Routing.choose(graph, task.node_id, expr_ctx, fallback: :single_unconditioned) do
+              # An expression that cannot answer is not survivable by guessing: raising sends
+              # the job back to Oban, which is the same treatment the completion path gives it.
+              # A gateway that silently picks a branch because a condition errored is the bug
+              # `Routing` was extracted to end, and it would be no less a bug for happening on
+              # a timeout.
+              {:error, reason} ->
+                raise "routing from #{task.node_id} on expiry failed: #{reason}"
+
+              # A completion refuses here: the person who asked is told, and the task stays
+              # open. Nobody asked for an expiry, and the task is over, so the instance fails at
+              # the task, as it does at any other node the diagram gives no way out of.
+              {:ok, %{flow: nil, nulls: nulls}} ->
+                GiveUp.write!(
+                  resources,
+                  instance,
+                  token,
+                  "no outgoing flow selected from #{task.node_id} after the task expired" <>
+                    Routing.null_summary(nulls),
+                  scope,
+                  %{"reason" => "no_flow_selected"}
+                )
+
+              {:ok, %{flow: flow}} ->
+                next_node_id = flow["to"]
 
                 # Consume the executing token and create a new one
                 consumed = resources.token.consume!(token, Scope.engine(scope))
@@ -569,9 +592,6 @@ defmodule AshBpmn.Runtime.TimerWorker do
                     "node_id" => next_node_id
                   })
                 )
-
-              [] ->
-                :ok
             end
           end
       end
@@ -782,26 +802,6 @@ defmodule AshBpmn.Runtime.TimerWorker do
   end
 
   defp notice_opts(%Oban.Job{args: args}), do: [late: args["late"] == true]
-
-  # Returns the chosen flow as a one-element list, or `[]` when nothing was selected -- the
-  # shape the call site already handled.
-  #
-  # An expression that cannot answer is not survivable by guessing: raising sends the job back
-  # to Oban, which is the same treatment the completion path gives it. A gateway that silently
-  # picks a branch because a condition errored is the bug `Routing` was extracted to end, and
-  # it would be no less a bug for happening on a timeout.
-  defp expiry_flow(graph, node_id, expr_ctx) do
-    case Routing.choose(graph, node_id, expr_ctx, fallback: :single_unconditioned) do
-      {:error, reason} ->
-        raise "routing from #{node_id} on expiry failed: #{reason}"
-
-      {:ok, %{flow: nil}} ->
-        []
-
-      {:ok, %{flow: flow}} ->
-        [flow]
-    end
-  end
 
   # What `escalate/2` is handed (DESIGN.md §11.6): the tenant to resolve in, the instance and
   # its subject (loaded with the node's `ash:load`, as a gateway at that node would see it), the

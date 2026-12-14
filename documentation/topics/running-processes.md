@@ -217,6 +217,11 @@ recorded on the task row:
   `!= "approved"` and `= null` are. With no flow that matches and no default, the
   gateway fails as it would for any other value.
 
+  A task whose own flows have none for the expiry, and no default, fails the
+  instance at the task: the token is dead, the instance `:failed`, and an
+  `:action_failed` event with the reason `"no_flow_selected"` names the task.
+  `AshBpmn.retry_instance/2` asks again, with a new task and a new deadline.
+
   Values promoted before the task (`routing.<name>`) are kept, as they are when a
   person completes it.
 
