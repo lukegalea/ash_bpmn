@@ -69,9 +69,10 @@ defmodule AshBpmn do
       has no id to fall back on.
     * `:tenant`, `:correlation_id`.
     * `:subject_type` / `:subject_id` — an alternative to `:subject` for callers that have the
-      identity but not the record. A call activity starting a child uses these, because the
-      parent already read the subject and re-reading it to hand it over would be a query to
-      produce something it has.
+      identity but not the record. The type is `to_string(module)`; any other string names
+      nothing that can be read, and the process fails at its first step. A call activity
+      starting a child uses these, because the parent already read the subject and re-reading
+      it to hand it over would be a query to produce something it has.
     * `:version` — with `:process`, start that published version of the key rather than the
       latest. A call activity with a pinned binding passes it. A version that is a draft, has
       been retired or does not exist is refused, as a key with nothing published is.
