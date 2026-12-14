@@ -211,6 +211,15 @@ recorded on the task row:
   token so the graph's expiry path (often a rejection route) runs, then delivers
   an `:expired` notice when a notifier is configured.
 
+  The task's own outgoing flows read `task.outcome = "expired"`, so route an
+  expiry there. A gateway placed after the task does not read it today: at that
+  gateway `task.outcome` is null, so `= "expired"` is not true, while
+  `!= "approved"` and `= null` are. With no flow that matches and no default, the
+  gateway fails as it would for any other value.
+
+  Values promoted before the task (`routing.<name>`) are kept, as they are when a
+  person completes it.
+
 ### Telling people
 
 The engine decides who is told and when; your notifier decides how

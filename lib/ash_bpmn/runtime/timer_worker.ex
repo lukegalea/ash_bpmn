@@ -550,7 +550,10 @@ defmodule AshBpmn.Runtime.TimerWorker do
                       instance_id: instance.id,
                       node_id: next_node_id,
                       status: :active,
-                      parent_token_id: token.id
+                      parent_token_id: token.id,
+                      # As past a completed task: a value promoted before the task is read
+                      # after it, however the task ended.
+                      routing: token.routing || %{}
                     },
                     Scope.engine(scope)
                   )
