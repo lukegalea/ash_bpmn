@@ -279,7 +279,8 @@ end
 `escalate/2` is being redefined to answer whom to add, with a context that carries the
 tenant: see §11.6.
 
-`ctx` keys: `:subject` (loaded record or nil), `:instance`, `:task` (nil for service
+`ctx` keys: `:subject` (loaded record, or nil when there is none; never nil because the read
+failed, see `AshBpmn.SubjectUnreadable`), `:instance`, `:task` (nil for service
 tasks), `:actor` (the instance's starter user record or nil), `:tenant`, `:assigns`
 (map of engine assigns, e.g. `%{"task" => %{"outcome" => :approved}}` at gateways).
 **The engine passes `authorize?: false`-free ordinary options through** — the invoker

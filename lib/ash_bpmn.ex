@@ -273,7 +273,11 @@ defmodule AshBpmn do
   defp unwrap!({:error, exception}), do: raise(exception)
 
   @spec complete_task(map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def complete_task(task, opts) do
+  def complete_task(task, opts),
+    do: complete_then(task, opts, fn completed, _scope -> completed end)
+
+  # `fun` runs in the completion's own step: if it raises, the task is still open.
+  defp complete_then(task, opts, fun) do
     outcome = Keyword.fetch!(opts, :outcome)
     comment = Keyword.get(opts, :comment)
     actor = Keyword.fetch!(opts, :actor)
@@ -286,7 +290,7 @@ defmodule AshBpmn do
     # task is the human half of a node step, and a crash in the middle of it used to leave a
     # completed task whose token never moved.
     in_step(resources, task.instance_id, scope, fn ->
-      do_complete_task(resources, task, outcome, comment, actor, scope)
+      resources |> do_complete_task(task, outcome, comment, actor, scope) |> fun.(scope)
     end)
   rescue
     e -> {:error, e}
@@ -382,13 +386,16 @@ defmodule AshBpmn do
     actor = Keyword.fetch!(opts, :actor)
     action_ref = on_complete_action(task, outcome)
 
+    # Read before the decision commits: the action it fires is handed the subject, and a
+    # decision whose subject cannot be read is refused rather than recorded and not acted on.
+    read_subject = fn completed, scope ->
+      {completed, action_ref && AshBpmn.Subject.load(completed, scope)}
+    end
+
     with :ok <- standalone_effect_allowed(action_ref, opts[:execution_context]),
-         {:ok, completed} <- complete_task(task, opts) do
+         {:ok, {completed, subject}} <- complete_then(task, opts, read_subject) do
       if action_ref do
         invoker = Config.action_invoker!()
-        scope = Scope.from_record(completed, opts)
-
-        subject = AshBpmn.Subject.load(completed, scope)
 
         ctx = %{
           subject: subject,
@@ -1084,7 +1091,8 @@ defmodule AshBpmn do
   instances). A moment that can no longer be resolved, because the data it reads is now
   missing or of the wrong type, moves nothing on that instance and returns
   `{:error, {:timer_unresolved, details}}`, so the host's change can fail rather than leave a
-  timer armed for data that no longer says so. The timer ledger
+  timer armed for data that no longer says so. Nor does anything move on an instance whose
+  subject could not be read: `{:error, %AshBpmn.SubjectUnreadable{}}`. The timer ledger
   (`AshBpmn.Resources.TimerJob`) is required: it is what records which timers are armed.
   Without it this returns `{:error, :timer_ledger_not_installed}`.
 

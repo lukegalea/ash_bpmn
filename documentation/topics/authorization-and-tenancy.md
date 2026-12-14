@@ -95,9 +95,8 @@ There is exactly one remaining `authorize?: false`, and it has a name:
 `AshBpmn.Scope.subject/2`, for loading the host's subject record. An engine scope
 is no use there — the flag is recognised by a policy this package generates, and
 a host's own resource has no such policy, so an engine scope on a subject read is
-a denied read swallowed by the `rescue` around it and surfacing much later as a
-gateway that took the wrong branch. A test in `policies_test.exs` fails the build
-if a second exception appears.
+a denied read. A test in `policies_test.exs` fails the build if a second exception
+appears.
 
 ## Sitting on a base resource
 

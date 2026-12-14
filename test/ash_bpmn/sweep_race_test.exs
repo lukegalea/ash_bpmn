@@ -90,7 +90,7 @@ defmodule AshBpmn.SweepRaceTest do
     instance =
       Instance.create!(%{
         definition_id: definition.id,
-        subject_type: "TestSubject",
+        subject_type: to_string(AshBpmn.Test.Subject),
         subject_id: Ash.UUID.generate(),
         execution_context: :live
       })
