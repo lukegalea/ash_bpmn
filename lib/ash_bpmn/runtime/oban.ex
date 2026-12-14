@@ -86,6 +86,87 @@ defmodule AshBpmn.Runtime.Oban do
     end
   end
 
+  # Every state from which a job will still run. `executing` is in the list on purpose: a job
+  # running right now is emphatically not missing.
+  @live_states ~w(scheduled available executing retryable)
+
+  @doc """
+  The args of every job of `worker` that will still run, or is running, and whose args contain
+  one of `matches`. One query however many are asked for.
+
+  `executing_since:` is the oldest attempt of an `executing` job to believe in: one that began
+  before it was left by a node that died, and does not count. Without it every `executing` job
+  counts.
+
+  Oban's own migration puts a GIN index on `args`, as it does on `meta`, so the containment is
+  indexed. In inline mode a job runs when it is inserted, so only a stored timer is ever live.
+  """
+  @spec live_args(module(), [map()], keyword()) :: [map()]
+  def live_args(worker, matches, opts \\ [])
+
+  def live_args(_worker, [], _opts), do: []
+
+  def live_args(worker, matches, opts) do
+    if AshBpmn.Config.oban_testing() == :inline do
+      for %{worker: ^worker, args: args} <- AshBpmn.Runtime.Oban.TestJobs.all(),
+          Enum.any?(matches, &(Map.take(args, Map.keys(&1)) == &1)),
+          do: args
+    else
+      import Ecto.Query, only: [where: 3, select: 3]
+
+      worker
+      |> jobs(matches)
+      |> where([j], j.state in ^@live_states)
+      |> believed(opts[:executing_since])
+      |> select([j], j.args)
+      |> then(&Oban.Repo.all(Oban.config(), &1))
+    end
+  end
+
+  @doc """
+  The args of the newest job of `worker` whose args contain `match`, whatever its state, or nil
+  when Oban has none or has pruned it. Always nil in inline mode, which keeps no finished job.
+  """
+  @spec last_args(module(), map()) :: map() | nil
+  def last_args(worker, match) when is_map(match) and map_size(match) > 0 do
+    if AshBpmn.Config.oban_testing() == :inline do
+      nil
+    else
+      import Ecto.Query, only: [order_by: 3, limit: 2, select: 3]
+
+      worker
+      |> jobs([match])
+      |> order_by([j], desc: j.id)
+      |> limit(1)
+      |> select([j], j.args)
+      |> then(&Oban.Repo.one(Oban.config(), &1))
+    end
+  end
+
+  # The worker's name is derived rather than written out, so renaming a worker breaks the build
+  # instead of quietly matching nothing.
+  defp jobs(worker, matches) do
+    import Ecto.Query, only: [where: 3]
+
+    name = Oban.Worker.to_string(worker)
+
+    Oban.Job
+    |> where([j], j.worker == ^name)
+    |> where([j], fragment("? @> ANY(?)", j.args, type(^matches, {:array, :map})))
+  end
+
+  defp believed(query, nil), do: query
+
+  defp believed(query, %DateTime{} = since) do
+    import Ecto.Query, only: [where: 3]
+
+    where(
+      query,
+      [j],
+      j.state != "executing" or is_nil(j.attempted_at) or j.attempted_at >= ^since
+    )
+  end
+
   @doc """
   The `meta` every timer job must carry, so `cancel_all/1` can find it again.
 

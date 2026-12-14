@@ -162,10 +162,10 @@ defmodule AshBpmn.Config do
 
   A token is left `:executing` only when the worker holding it died mid-node -- killed by a
   deploy, the OOM killer, a lost node. Two things may take it back once the claim is this
-  old: the retry of that same job (which snoozes until then), and
-  `AshBpmn.Runtime.SweepWorker`, which recovers it with a compare-and-set and re-enqueues the
-  advance -- the path for a worker Oban's `Lifeline` has not rescued yet, or never will. A
-  fresh job (attempt 1) that finds the token `:executing` is a redelivery and never takes it.
+  old: the retry of that same job (which snoozes until then), once Oban's `Lifeline` has put it
+  back, and `AshBpmn.Runtime.SweepWorker`, which recovers it and re-enqueues the advance when no
+  live job is left to do so. A fresh job (attempt 1) that finds the token `:executing` is a
+  redelivery and never takes it.
 
   Keep it longer than your slowest service task. Neither path can tell a slow worker from a
   dead one; a slow one that outlives this timeout cannot advance the token twice -- its step
