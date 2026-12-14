@@ -136,6 +136,12 @@ The compiler rejects, each with the offending element's id in the error:
   its own flow with no outcome at all. Whichever fired first would win, and
   neither can be silently preferred over the other, so carrying both is refused
   rather than resolved.
+- **A timer boundary on a multi-instance activity.** The boundary belongs to the
+  whole fan-out, and one element's timer cannot stop the others, which would
+  join and carry the activity on past it. Put an `ash:timer` on a user task,
+  which gives each element its own, or draw the deadline inside the process a
+  call activity starts. A definition published before this was refused still
+  runs, and its boundary timer is never armed, as it never was.
 - **Error boundary events that could catch a fault.** An error boundary
   catches only a *business* error: an `ActionInvoker` returning
   `{:error, {:bpmn_error, code, details}}`, an `ash:call` callable returning an

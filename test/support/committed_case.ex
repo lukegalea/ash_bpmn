@@ -85,8 +85,9 @@ defmodule AshBpmn.CommittedCase do
     error -> {:raised, Exception.message(error)}
   end
 
+  @doc "Returns once `count` connections wait for a lock."
   # Polled: Postgres does not say when a connection starts to wait.
-  defp await_waiting!(count, attempts \\ 500) do
+  def await_waiting!(count, attempts \\ 500) do
     %{rows: [[waiting]]} =
       TestRepo.query!("""
       SELECT count(*) FROM pg_stat_activity

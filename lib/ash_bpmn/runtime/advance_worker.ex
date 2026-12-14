@@ -29,7 +29,17 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   alias AshBpmn.Config
   alias AshBpmn.FlightView
   alias AshBpmn.Resources.Token
-  alias AshBpmn.Runtime.{DomainResolver, GiveUp, Interpreter, LiveTokens, Step, TimerLedger}
+
+  alias AshBpmn.Runtime.{
+    DomainResolver,
+    GiveUp,
+    Interpreter,
+    LiveTokens,
+    MultiInstance,
+    Step,
+    TimerLedger
+  }
+
   alias AshBpmn.Scope
 
   def queue, do: Config.queue()
@@ -852,27 +862,21 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
           )
         end)
 
-      {:multi_instance_join, spec} ->
-        # The current token is consumed by an earlier effect in this same list, so "are any
-        # siblings left?" is the whole question -- the same shape as deciding whether an end
-        # event finishes the instance or just its branch.
-        siblings =
-          resources.token
-          |> Ash.Query.for_read(:read)
-          |> Ash.Query.filter(
-            instance_id == ^ctx[:instance].id and fork_id == ^spec.fork_id and
-              status in [:active, :executing, :waiting]
-          )
-          |> Ash.read!(Scope.engine(scope))
+      {:multi_instance_join, targets} ->
+        # The current token is consumed by an earlier effect in this same list.
+        case MultiInstance.finished(resources, graph, ctx[:token], scope) do
+          {:waiting, remaining} ->
+            MultiInstance.wait_for_rest(resources, ctx[:token], remaining, scope)
 
-        if siblings == [] do
-          record_event(resources, ctx, :node_completed, %{"multi_instance" => "joined"})
-          Enum.each(spec.targets, &continue_from_join(resources, ctx, &1, spec.as, scope))
-        else
-          record_event(resources, ctx, :branch_completed, %{
-            "multi_instance" => "instance",
-            "instances_remaining" => length(siblings)
-          })
+          :last ->
+            MultiInstance.carry_on(
+              resources,
+              graph,
+              ctx[:instance],
+              ctx[:token],
+              targets,
+              scope
+            )
         end
 
       {:terminate_instance, outcome} ->
@@ -1166,12 +1170,23 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
     with {:ok, parent, token, parent_scope} <- claim_parent(resources, instance, scope) do
       record_child_completed(resources, parent, token, instance, outcome, %{}, parent_scope)
 
-      case AshBpmn.Runtime.Routing.outgoing(
-             parent_graph(resources, parent, parent_scope),
-             token.node_id
-           ) do
-        [flow | _] -> move_parent_token(resources, parent, token, flow["to"], parent_scope)
-        [] -> resources.token.consume!(token, Scope.engine(parent_scope))
+      graph = parent_graph(resources, parent, parent_scope)
+      next = graph |> AshBpmn.Runtime.Routing.outgoing(token.node_id) |> List.first()
+
+      case MultiInstance.finished(resources, graph, token, parent_scope) do
+        :single when is_nil(next) ->
+          resources.token.consume!(token, Scope.engine(parent_scope))
+
+        :single ->
+          move_parent_token(resources, parent, token, next["to"], parent_scope)
+
+        {:waiting, remaining} ->
+          consume_parent_token(resources, parent, token, parent_scope)
+          MultiInstance.wait_for_rest(resources, token, remaining, parent_scope)
+
+        :last ->
+          consume_parent_token(resources, parent, token, parent_scope)
+          MultiInstance.carry_on(resources, graph, parent, token, [next["to"]], parent_scope)
       end
     end
   end
@@ -1248,12 +1263,11 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   # over a parent that has simply gone.
   defp claim_parent(resources, instance, scope) do
     parent_scope = Scope.from_record(instance, actor: Map.get(scope, :actor))
+    token = parent_token(resources, instance, parent_scope)
 
-    token =
-      resources.token
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(id == ^instance.parent_token_id)
-      |> Ash.read_one!(Scope.engine(parent_scope))
+    # This step holds the child and not its parent, so the other children of one multi-instance
+    # call activity may be ending beside it.
+    if token, do: MultiInstance.lock(resources, token, parent_scope)
 
     with false <- is_nil(token),
          {:ok, token} <-
@@ -1280,6 +1294,13 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
     end
   end
 
+  defp parent_token(resources, instance, parent_scope) do
+    resources.token
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id == ^instance.parent_token_id)
+    |> Ash.read_one!(Scope.engine(parent_scope))
+  end
+
   defp record_child_completed(resources, parent, token, child, outcome, extra, scope) do
     resources.process_event.create!(
       %{
@@ -1298,9 +1319,13 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
     AshBpmn.DefinitionLoader.load!(resources.definition, parent.definition_id, parent, scope).graph
   end
 
-  defp move_parent_token(resources, parent, token, node_id, scope) do
+  defp consume_parent_token(resources, parent, token, scope) do
     consumed = resources.token.consume!(token, Scope.engine(scope))
     FlightView.token_moved(parent, consumed)
+  end
+
+  defp move_parent_token(resources, parent, token, node_id, scope) do
+    consume_parent_token(resources, parent, token, scope)
 
     new_token =
       resources.token.create!(
@@ -1385,35 +1410,6 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   defp describe_start_error(reason) when is_binary(reason), do: reason
   defp describe_start_error(%{__exception__: true} = e), do: Exception.message(e)
   defp describe_start_error(reason), do: inspect(reason)
-
-  # Mints the token the fan-out was holding back, once the last instance has finished.
-  #
-  # Routing comes from the *joining* token, minus the element key -- which is deliberate. Each
-  # instance ran for one element and carrying any single one of them past the join would make
-  # the continuation look like it belonged to whichever branch happened to finish last.
-  defp continue_from_join(resources, ctx, target_node_id, element_key, scope) do
-    routing = Map.drop((ctx[:token] && ctx[:token].routing) || %{}, [element_key])
-
-    new_token =
-      resources.token.create!(
-        %{
-          instance_id: ctx[:instance].id,
-          node_id: target_node_id,
-          status: :active,
-          routing: routing
-        },
-        Scope.engine(scope)
-      )
-
-    AshBpmn.Runtime.Oban.insert(
-      AshBpmn.Runtime.AdvanceWorker,
-      Scope.to_job_args(scope, %{
-        "instance_id" => ctx[:instance].id,
-        "token_id" => new_token.id,
-        "node_id" => target_node_id
-      })
-    )
-  end
 
   # An end event ends *its branch*. The instance is finished when the last branch reaches one.
   #

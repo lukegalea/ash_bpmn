@@ -147,6 +147,45 @@ defmodule AshBpmn.BusinessRuleTaskTest do
       assert Enum.any?(calls, fn {_id, action, _ts} -> action == "escalate" end)
     end
 
+    test "asked once per element, what follows runs once" do
+      DecisionResolver.register("risk.tier", fn _ -> %{outputs: %{"tier" => "low"}} end)
+
+      xml =
+        String.replace(@xml, "</bpmn2:businessRuleTask>", """
+          <bpmn2:multiInstanceLoopCharacteristics isSequential="false">
+            <ash:collection from="subject.property_ids" as="property_id"/>
+          </bpmn2:multiInstanceLoopCharacteristics>
+        </bpmn2:businessRuleTask>
+        """)
+
+      _defn = create_published_definition!("brt_multi", xml)
+
+      subject =
+        "brt_multi_subject"
+        |> create_test_subject!(amount: 5)
+        |> Ash.Changeset.for_update(:update, %{property_ids: ["p1", "p2", "p3"]})
+        |> Ash.update!()
+
+      {:ok, instance} =
+        AshBpmn.start_instance(AshBpmn.Test.Domain,
+          execution_context: :live,
+          process: "brt_multi",
+          subject: subject
+        )
+
+      assert instance.status == :completed
+
+      nodes =
+        AshBpmn.Test.Token
+        |> Ash.Query.filter(instance_id == ^instance.id)
+        |> Ash.read!(authorize?: false)
+        |> Enum.frequencies_by(& &1.node_id)
+
+      # The one that fanned out, and one for each element.
+      assert nodes["AssessRisk"] == 4
+      assert nodes["Route"] == 1
+    end
+
     test "the other branch, from the same diagram and the same decision" do
       DecisionResolver.register("risk.tier", fn inputs ->
         tier =

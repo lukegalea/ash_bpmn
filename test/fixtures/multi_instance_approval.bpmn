@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 Luke Galea
+SPDX-License-Identifier: MIT
+
+One approval per property, and then one decision on all of them.
+-->
+<bpmn2:definitions xmlns:bpmn2="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xmlns:ash="https://github.com/lukegalea/ash_bpmn/ns"
+                   id="Definitions_multi_instance_approval"
+                   targetNamespace="https://github.com/lukegalea/ash_bpmn/ns">
+  <bpmn2:process id="Process_multi_instance_approval" name="Multi instance approval" isExecutable="true">
+
+    <bpmn2:startEvent id="Start_1"><bpmn2:outgoing>Flow_1</bpmn2:outgoing></bpmn2:startEvent>
+
+    <bpmn2:userTask id="Approve" name="Approve">
+      <bpmn2:extensionElements>
+        <ash:taskConfig>
+          <ash:candidates><ash:candidate kind="role" of="approver"/></ash:candidates>
+          <ash:outcomes>
+            <ash:outcome name="approved"/>
+            <ash:outcome name="rejected"/>
+          </ash:outcomes>
+          <ash:timers><ash:timer kind="expire" hours="8"/></ash:timers>
+        </ash:taskConfig>
+      </bpmn2:extensionElements>
+      <bpmn2:incoming>Flow_1</bpmn2:incoming>
+      <bpmn2:outgoing>Flow_2</bpmn2:outgoing>
+      <bpmn2:multiInstanceLoopCharacteristics isSequential="false">
+        <ash:collection from="subject.property_ids" as="property_id"/>
+      </bpmn2:multiInstanceLoopCharacteristics>
+    </bpmn2:userTask>
+
+    <bpmn2:exclusiveGateway id="Approved" name="Approved?" default="Flow_No">
+      <bpmn2:incoming>Flow_2</bpmn2:incoming>
+      <bpmn2:outgoing>Flow_Yes</bpmn2:outgoing>
+      <bpmn2:outgoing>Flow_No</bpmn2:outgoing>
+    </bpmn2:exclusiveGateway>
+
+    <bpmn2:serviceTask id="Grant" name="Grant">
+      <bpmn2:extensionElements><ash:taskConfig action="grant"/></bpmn2:extensionElements>
+      <bpmn2:incoming>Flow_Yes</bpmn2:incoming>
+      <bpmn2:outgoing>Flow_3</bpmn2:outgoing>
+    </bpmn2:serviceTask>
+
+    <bpmn2:serviceTask id="Refuse" name="Refuse">
+      <bpmn2:extensionElements><ash:taskConfig action="refuse"/></bpmn2:extensionElements>
+      <bpmn2:incoming>Flow_No</bpmn2:incoming>
+      <bpmn2:outgoing>Flow_4</bpmn2:outgoing>
+    </bpmn2:serviceTask>
+
+    <bpmn2:endEvent id="End_1"><bpmn2:incoming>Flow_3</bpmn2:incoming></bpmn2:endEvent>
+    <bpmn2:endEvent id="End_2"><bpmn2:incoming>Flow_4</bpmn2:incoming></bpmn2:endEvent>
+
+    <bpmn2:sequenceFlow id="Flow_1" sourceRef="Start_1" targetRef="Approve"/>
+    <bpmn2:sequenceFlow id="Flow_2" sourceRef="Approve" targetRef="Approved"/>
+    <bpmn2:sequenceFlow id="Flow_Yes" sourceRef="Approved" targetRef="Grant">
+      <bpmn2:conditionExpression xsi:type="bpmn2:tFormalExpression" language="feel">task.outcome = "approved"</bpmn2:conditionExpression>
+    </bpmn2:sequenceFlow>
+    <bpmn2:sequenceFlow id="Flow_No" sourceRef="Approved" targetRef="Refuse"/>
+    <bpmn2:sequenceFlow id="Flow_3" sourceRef="Grant" targetRef="End_1"/>
+    <bpmn2:sequenceFlow id="Flow_4" sourceRef="Refuse" targetRef="End_2"/>
+  </bpmn2:process>
+</bpmn2:definitions>

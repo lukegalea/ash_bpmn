@@ -602,6 +602,19 @@ defmodule AshBpmn.Compiler.Verify do
          )
        ]
 
+  # A timer boundary belongs to the whole fan-out in the same way. A deadline on each element
+  # is what `ash:timers` on the task is for.
+  defp attachment_errors(id, ref, %{"type" => type, "multi_instance" => multi}, _timer)
+       when type in @timer_attachable and not is_nil(multi),
+       do: [
+         Errors.error(
+           id,
+           "boundaryEvent '#{id}' puts a timer on multi-instance activity '#{ref}'. The timer " <>
+             "would be for the whole activity, and one element cannot stop the others. Give a " <>
+             "user task an ash:timer, or draw the deadline inside the process a call activity starts"
+         )
+       ]
+
   defp attachment_errors(_id, _ref, %{"type" => type}, %{"error" => _})
        when type in @error_attachable,
        do: []

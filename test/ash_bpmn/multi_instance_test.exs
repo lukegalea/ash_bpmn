@@ -51,6 +51,19 @@ defmodule AshBpmn.MultiInstanceTest do
     assert length(tokens_at(instance, "Notify")) == 1
   end
 
+  test "and so it does after a send task" do
+    xml =
+      "test/fixtures/multi_instance.bpmn"
+      |> File.read!()
+      |> String.replace(~s(<bpmn2:serviceTask id="Onboard"), ~s(<bpmn2:sendTask id="Onboard"))
+      |> String.replace("</bpmn2:serviceTask>", "</bpmn2:sendTask>", global: false)
+
+    start_xml!(xml, ["p1", "p2", "p3"])
+
+    assert invocations("onboard") == 3
+    assert invocations("notify") == 1
+  end
+
   test "the element does not travel past the join" do
     # Each instance ran for one element; carrying any single one of them onward would make
     # the continuation look like it belonged to whichever branch finished last.

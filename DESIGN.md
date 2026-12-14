@@ -138,7 +138,8 @@ keeps the row's pre-assigned version. Multiple published versions coexist;
 - `status, :atom, one_of [:active, :executing, :consumed, :dead], default :active, allow_nil? false`
 - `parent_token_id, :uuid` (the token it came from; for one past a human task, the task's. Nil
   at the start, past a join, and past a multi-instance activity, where there was no single one)
-- `fork_id, :uuid` (shared id across siblings of one parallel fork)
+- `fork_id, :uuid` (shared id across siblings of one parallel fork or one multi-instance
+  activity)
 - `attempts, :integer, default 0`
 - actions: `:read`, `:create`, `:claim` (update with filter `status == :active`
   setting `status = :executing, attempts = attempts + 1` — optimistic; engine checks
