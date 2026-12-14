@@ -522,9 +522,24 @@ count -- so the retry can claim it again. On the last attempt, which is the
 engine's `max_attempts` or the job's own Oban `max_attempts`, whichever comes
 first, the worker kills the token, marks the instance `:failed`, records an
 `:action_failed` event naming the node, the token, the attempts and the error,
-and stops retrying. `AshBpmn.retry_instance!/1` resumes the instance, reactivates
+and stops retrying. `AshBpmn.retry_instance/2` resumes the instance, reactivates
 the tokens the engine gave up on with a fresh attempt budget, and re-enqueues
-them — the operator's button after fixing the underlying problem.
+them — the operator's button after fixing the underlying problem. All of it
+commits together: an instance is retried whole or not at all.
+
+A retry keeps what people decided. A step straight after a human task, such as
+the gateway that routes on `task.outcome`, is retried with the outcome the task
+was completed with, so an approval is still an approval. Nobody is asked again.
+The engine finds it through the token, which names the task's own token as its
+parent. A token made by an earlier version names nothing, and is answered by its
+first job for as long as Oban keeps it. When neither can say, the retry is
+**refused**: `{:error, message}` names the step, and the instance, its tokens and
+its jobs are as they were. It would otherwise go on as if nobody had decided,
+down the gateway's default flow. Start a new instance instead.
+
+It is also refused for an `:errored` instance, which ended by design, and when
+the instance you pass was `:failed` as you read it and no longer is: somebody has
+retried it already.
 
 A node that dies mid-job leaves its token `:executing`, and only the retry of
 that same job may take it back: once the claim is older than

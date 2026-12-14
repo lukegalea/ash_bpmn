@@ -124,22 +124,21 @@ defmodule AshBpmn.Runtime.Oban do
   end
 
   @doc """
-  The args of the newest job of `worker` whose args contain `match`, whatever its state, or nil
-  when Oban has none or has pruned it. Always nil in inline mode, which keeps no finished job.
+  Every job of `worker` whose args contain `match`, whatever its state, oldest first: the ones
+  Oban has not pruned. Always empty in inline mode, which keeps no finished job.
   """
-  @spec last_args(module(), map()) :: map() | nil
-  def last_args(worker, match) when is_map(match) and map_size(match) > 0 do
+  @spec jobs_of(module(), map()) :: [%{args: map(), inserted_at: DateTime.t()}]
+  def jobs_of(worker, match) when is_map(match) and map_size(match) > 0 do
     if AshBpmn.Config.oban_testing() == :inline do
-      nil
+      []
     else
-      import Ecto.Query, only: [order_by: 3, limit: 2, select: 3]
+      import Ecto.Query, only: [order_by: 3, select: 3]
 
       worker
       |> jobs([match])
-      |> order_by([j], desc: j.id)
-      |> limit(1)
-      |> select([j], j.args)
-      |> then(&Oban.Repo.one(Oban.config(), &1))
+      |> order_by([j], asc: j.id)
+      |> select([j], map(j, [:args, :inserted_at]))
+      |> then(&Oban.Repo.all(Oban.config(), &1))
     end
   end
 

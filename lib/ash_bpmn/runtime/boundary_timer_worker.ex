@@ -293,6 +293,7 @@ defmodule AshBpmn.Runtime.BoundaryTimerWorker do
           instance_id: token.instance_id,
           node_id: boundary_id,
           status: :active,
+          parent_token_id: token.id,
           routing: token.routing || %{}
         },
         Scope.engine(scope)

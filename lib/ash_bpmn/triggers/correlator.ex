@@ -591,6 +591,7 @@ defmodule AshBpmn.Triggers.Correlator do
               instance_id: token.instance_id,
               node_id: flow["to"],
               status: :active,
+              parent_token_id: token.id,
               routing: token.routing || %{}
             },
             engine

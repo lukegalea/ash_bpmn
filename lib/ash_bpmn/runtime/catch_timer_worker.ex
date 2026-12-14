@@ -169,6 +169,7 @@ defmodule AshBpmn.Runtime.CatchTimerWorker do
               instance_id: instance.id,
               node_id: flow["to"],
               status: :active,
+              parent_token_id: token.id,
               routing: token.routing || %{}
             },
             Scope.engine(scope)

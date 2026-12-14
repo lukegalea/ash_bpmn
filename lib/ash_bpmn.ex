@@ -16,7 +16,18 @@ defmodule AshBpmn do
   alias AshBpmn.Config
   alias AshBpmn.ExecutionContext
   alias AshBpmn.FlightView
-  alias AshBpmn.Runtime.{AdvanceWorker, CallTree, DomainResolver, Oban, Recurrence, Routing, Step}
+
+  alias AshBpmn.Runtime.{
+    AdvanceWorker,
+    CallTree,
+    DomainResolver,
+    Oban,
+    Recurrence,
+    Reenqueue,
+    Routing,
+    Step
+  }
+
   alias AshBpmn.Scope
 
   # ── Instance lifecycle ───────────────────────────────────────────────────
@@ -1096,67 +1107,106 @@ defmodule AshBpmn do
     AshBpmn.Runtime.Reschedule.run(subject, opts)
   end
 
-  @doc "Retries a failed instance by reactivating dead tokens."
+  @doc "`retry_instance/2`, raising on a refusal."
   @spec retry_instance!(map(), keyword()) :: map()
   def retry_instance!(instance, opts \\ []) do
     {:ok, retried} = retry_instance(instance, opts)
     retried
   end
 
+  @doc """
+  Retries a failed instance: puts back the tokens the engine gave up on, each with a fresh
+  attempt budget and a new job, and the instance to `:running`. All of it commits together.
+
+  A step after a human task is retried with what the person decided, so a gateway there takes
+  the flow it would have taken the first time.
+
+  Returns `{:error, message}`, having changed nothing, when:
+
+    * the instance is `:errored`: an error end event is a designed outcome, not a failure;
+    * `instance` was `:failed` when the caller read it and no longer is, because somebody has
+      retried it already;
+    * a token stands after a human task and nothing on record says which decision sent it
+      there. The step would run as if nobody had decided. This can only be so once Oban has
+      pruned the token's first job, for a token that names no parent: one made before tokens
+      did, or one past a join or a multi-instance activity whose flow meets the task's.
+  """
   @spec retry_instance(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def retry_instance(instance, opts \\ []) do
     resources = DomainResolver.resolve!()
     scope = Scope.from_record(instance, opts)
 
-    # Retrying reactivates every dead token and re-enqueues it, which is right for `:failed` --
-    # the engine gave up and the work is still owed. It is wrong for `:errored`: that instance
-    # ended the way its diagram says it should, and its dead tokens are branches an error end
-    # event killed on purpose. Resurrecting them would restart a process that already produced
-    # its answer, and the answer was no.
-    if instance.status == :errored do
-      {:error,
-       "instance #{instance.id} ended at an error end event, which is a designed outcome " <>
-         "rather than a failure. Retrying would restart branches the process killed on " <>
-         "purpose. Start a new instance instead"}
-    else
-      do_retry_instance(resources, instance, scope)
+    resources
+    |> Step.transaction(&retry_locked(resources, &1, instance, scope),
+      lock: {instance.id, scope}
+    )
+    |> case do
+      {:ok, :retried} ->
+        {:ok,
+         resources.instance
+         |> Ash.Query.for_read(:read)
+         |> Ash.Query.filter(id == ^instance.id)
+         |> Ash.read_one!(Scope.engine(scope))}
+
+      # Refused before anything was written, so the transaction commits nothing. Rolling back
+      # would take a transaction of the caller's with it.
+      {:ok, {:refused, message}} ->
+        {:error, message}
+
+      {:error, reason} ->
+        {:error, reason}
     end
-  end
-
-  defp do_retry_instance(resources, instance, scope) do
-    tokens = tokens_to_retry(resources, instance, scope)
-
-    # Back to `:running` first. The reactivated tokens advance as soon as their jobs run --
-    # inline, at once -- and an instance still saying `:failed` refuses the completion they
-    # are heading for.
-    if instance.status == :failed do
-      resources.instance.resume!(instance, Scope.engine(scope))
-    end
-
-    Enum.each(tokens, fn token ->
-      reactivated = resources.token.reactivate!(token, Scope.engine(scope))
-      FlightView.token_moved(instance, reactivated)
-
-      Oban.insert(
-        AdvanceWorker,
-        Scope.to_job_args(scope, %{
-          "instance_id" => instance.id,
-          "token_id" => reactivated.id,
-          "node_id" => reactivated.node_id
-        })
-      )
-    end)
-
-    # Reload
-    fresh =
-      resources.instance
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(id == ^instance.id)
-      |> Ash.read_one!(Scope.engine(scope))
-
-    {:ok, fresh}
   rescue
     e -> {:error, e}
+  end
+
+  # Retrying reactivates every dead token and re-enqueues it, which is right for `:failed` --
+  # the engine gave up and the work is still owed. It is wrong for `:errored`: that instance
+  # ended the way its diagram says it should, and its dead tokens are branches an error end
+  # event killed on purpose. Resurrecting them would restart a process that already produced
+  # its answer, and the answer was no.
+  defp retry_locked(_resources, %{status: :errored} = instance, _read, _scope) do
+    {:refused,
+     "instance #{instance.id} ended at an error end event, which is a designed outcome " <>
+       "rather than a failure. Retrying would restart branches the process killed on " <>
+       "purpose. Start a new instance instead"}
+  end
+
+  defp retry_locked(_resources, %{status: status} = instance, %{status: :failed}, _scope)
+       when status != :failed do
+    {:refused,
+     "instance #{instance.id} is #{status} now and no longer failed, so there is nothing to " <>
+       "retry. Somebody may have retried it already"}
+  end
+
+  defp retry_locked(resources, instance, _read, scope) do
+    found =
+      for token <- tokens_to_retry(resources, instance, scope),
+          do: {token, Reenqueue.outcome(resources, token, instance, scope)}
+
+    case for {token, :unknown} <- found, do: token do
+      [] ->
+        # Back to `:running` first: an instance still saying `:failed` refuses the completion
+        # its tokens are heading for.
+        if instance.status == :failed do
+          resources.instance.resume!(instance, Scope.engine(scope))
+        end
+
+        for {token, {:ok, outcome}} <- found do
+          reactivated = resources.token.reactivate!(token, Scope.engine(scope))
+          FlightView.token_moved(instance, reactivated)
+          Reenqueue.insert!(reactivated, outcome, scope)
+        end
+
+        :retried
+
+      undecided ->
+        {:refused,
+         "instance #{instance.id} cannot be retried, and nothing was changed: " <>
+           "#{Enum.map_join(undecided, ", ", & &1.node_id)} comes after a human task, and what " <>
+           "was decided there is no longer on record for this run. The step would go on as if " <>
+           "nobody had decided. Start a new instance instead"}
+    end
   end
 
   # A failed instance retries what the engine gave up on, and nothing else. Its other dead
