@@ -21,6 +21,7 @@ defmodule AshBpmn do
     AdvanceWorker,
     CallTree,
     DomainResolver,
+    LiveTokens,
     Oban,
     Recurrence,
     Reenqueue,
@@ -868,19 +869,7 @@ defmodule AshBpmn do
   # with the window that motivated `AshBpmn.Runtime.Oban.cancel_all/1` in the first place.
   @spec halt_instance_work(map(), map(), atom(), Scope.t()) :: :ok
   def halt_instance_work(resources, instance, reason, scope) do
-    # Every live token, `:waiting` included. It used to be `:active` and `:executing` only,
-    # which was complete when those were the only live states.
-    live_tokens =
-      resources.token
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(instance_id == ^instance.id)
-      |> Ash.Query.filter(status in [:active, :executing, :waiting])
-      |> Ash.read!(Scope.engine(scope))
-
-    Enum.each(live_tokens, fn token ->
-      killed = resources.token.kill!(token, Scope.engine(scope))
-      FlightView.token_moved(instance, killed)
-    end)
+    LiveTokens.kill(resources, instance, scope)
 
     open_tasks =
       resources.human_task

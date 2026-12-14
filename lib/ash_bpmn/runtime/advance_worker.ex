@@ -29,7 +29,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   alias AshBpmn.Config
   alias AshBpmn.FlightView
   alias AshBpmn.Resources.Token
-  alias AshBpmn.Runtime.{DomainResolver, Interpreter, Step, TimerLedger}
+  alias AshBpmn.Runtime.{DomainResolver, Interpreter, LiveTokens, Step, TimerLedger}
   alias AshBpmn.Scope
 
   def queue, do: Config.queue()
@@ -1518,19 +1518,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   # The current token is excluded because the interpreter already consumed it, and consumed is
   # not dead: it finished, it did not get cut off.
   defp kill_live_tokens(resources, ctx, scope) do
-    current_id = ctx[:token] && ctx[:token].id
-    instance_id = ctx[:instance].id
-
-    resources.token
-    |> Ash.Query.for_read(:read)
-    |> Ash.Query.filter(instance_id == ^instance_id and status in [:active, :executing, :waiting])
-    |> Ash.read!(Scope.engine(scope))
-    |> Enum.reject(&(&1.id == current_id))
-    |> Enum.map(fn token ->
-      killed = resources.token.kill!(token, Scope.engine(scope))
-      FlightView.token_moved(ctx[:instance], killed)
-      killed
-    end)
+    LiveTokens.kill(resources, ctx[:instance], scope, except: ctx[:token] && ctx[:token].id)
   end
 
   # Outcomes reach here as a string from the diagram or as an atom from a host completing a
