@@ -551,17 +551,22 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   end
 
   defp fire_join(resources, graph, instance, join_node_id, arrived_token_ids, scope) do
+    {routing, conflicts} =
+      AshBpmn.Runtime.JoinRouting.merge(resources, graph, instance, arrived_token_ids, scope)
+
+    data = %{"join" => "fired", "arrived_token_ids" => arrived_token_ids}
+
     resources.process_event.create!(
       %{
         instance_id: instance.id,
         node_id: join_node_id,
         kind: :node_completed,
-        data: %{"join" => "fired", "arrived_token_ids" => arrived_token_ids}
+        data: if(conflicts == %{}, do: data, else: Map.put(data, "routing_conflicts", conflicts))
       },
       Scope.engine(scope)
     )
 
-    advance_from_join(resources, graph, instance, join_node_id, scope)
+    advance_from_join(resources, graph, instance, join_node_id, routing, scope)
   end
 
   # The token past the join is minted `:active` and given an advance job of its own, in the
@@ -572,7 +577,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   # branch's problem -- whose token the join had already killed, so a retry of this job could
   # only skip. As its own job, the node past the join retries and gives up exactly as every
   # other node does.
-  defp advance_from_join(resources, graph, instance, join_node_id, scope) do
+  defp advance_from_join(resources, graph, instance, join_node_id, routing, scope) do
     outgoing =
       graph["flows"]
       |> Map.values()
@@ -587,7 +592,8 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
             %{
               instance_id: instance.id,
               node_id: next_node_id,
-              status: :active
+              status: :active,
+              routing: routing
             },
             Scope.engine(scope)
           )

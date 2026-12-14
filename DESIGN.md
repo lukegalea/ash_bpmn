@@ -577,7 +577,11 @@ kill it and record a `:node_entered` event with `"join" => "arrived"`. Then:
    activity it is attached to — or a live token at the join itself (an arrival whose advance
    has not run yet), or another upstream join with pending arrivals. If yes → wait. If no →
    fire: record a `:node_completed` event naming the pending arrivals, mint one fresh
-   `:active` token past the join and enqueue its advance.
+   `:active` token past the join and enqueue its advance. The token's `routing` is settled name
+   by name from the arrivals' (`AshBpmn.Runtime.JoinRouting`): the value they agree on, or the
+   one that a single branch changed since the fork; otherwise none, and the event has the
+   values under `"routing_conflicts"`. Last write wins was rejected: the branch that
+   arrives last is an accident of timing.
 3. Because a branch can be taken away from the join *after* its siblings arrived — an
    exclusive gateway choosing the other path, a boundary leading elsewhere, a branch reaching
    its own end — every advance step that does not end the instance re-asks (2) for each join

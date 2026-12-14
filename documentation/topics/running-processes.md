@@ -171,6 +171,30 @@ skips. An instance that is not `:running` — a `:failed` one waiting for
 `AshBpmn.retry_instance/2` — never releases a join early: its failed branch
 comes back on retry and arrives in the ordinary way.
 
+### What the token past a join carries
+
+Every branch has its own `routing`, the values promoted on the way. Past the join there
+is one token, and each name is settled by itself, over the branches that arrived. A
+branch that has no value for a name has no say about it.
+
+| The branches' values for a name | Past the join |
+| --- | --- |
+| the same, as one promoted before the fork or on one branch only | kept |
+| different, and one branch changed it since the fork | the changed value |
+| different, and more than one branch changed it | null |
+
+A null of the last kind is on record: the join's `:node_completed` event has
+`"routing_conflicts"`, with each such name and the value of every branch that had one.
+The process goes on, because a name nothing reads should not stop it. It does not take
+the value of the branch that came last, which would make the way a process goes depend on
+timing. Give two branches two names where both values matter.
+
+A fork inside a branch that goes to the same join counts as part of that branch. The value
+at the fork is found by following `parent_token_id`. A token past an earlier join, or past a
+multi-instance activity, names no parent, so a difference with its value is null too, also
+when only one branch changed it. The key of a multi-instance activity's element
+(`routing.<as>`) ends at the join.
+
 ## Terminating an instance
 
 An ordinary end event ends *its own branch*. Under a fork, the instance is only
