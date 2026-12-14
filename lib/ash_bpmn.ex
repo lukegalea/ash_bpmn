@@ -365,6 +365,48 @@ defmodule AshBpmn do
   end
 
   @doc """
+  Withdraws a standalone task nobody needs to decide any more: what it asked about was
+  settled another way.
+
+  An open or claimed task becomes `:cancelled`, and its timers are cancelled with it. A
+  `:task_cancelled` event records the reason and who withdrew it. No outcome is recorded and
+  no `on_complete` action fires. A task already decided, expired or cancelled is refused with
+  `{:error, exception}`, and so is a process's task: its token waits for it, so end that with
+  `cancel_instance/2`.
+
+  This does not ask whether the actor may withdraw the task. Call it from the host action
+  that settled the matter, inside that action's authorization.
+
+  Options:
+    * `:reason` — required, why, as a string
+    * `:actor` — who withdrew it; its id is recorded
+    * `:tenant` — see `AshBpmn.Scope`; defaults to the task's own
+  """
+  @spec withdraw_task(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def withdraw_task(task, opts) do
+    reason = Keyword.fetch!(opts, :reason)
+    resources = DomainResolver.resolve!()
+    scope = Scope.from_record(task, opts)
+
+    if task.instance_id do
+      {:error,
+       ArgumentError.exception("a process's task is ended by its process: use cancel_instance/2")}
+    else
+      in_step(resources, nil, scope, fn ->
+        # Reloaded, so the timers cancelled are the ones the task has now.
+        task = reload_task!(resources, task, scope)
+        withdrawn = resources.human_task.cancel!(task, Scope.engine(scope))
+        data = %{"reason" => reason, "cancelled_by_id" => actor_id(opts[:actor])}
+        record_task_event(resources, withdrawn, :task_cancelled, data, scope)
+        cancel_task_timers(resources, withdrawn, :task_cancelled, scope)
+        withdrawn
+      end)
+    end
+  rescue
+    e -> {:error, e}
+  end
+
+  @doc """
   Decides a standalone approval task.
 
   Identical to complete_task! but also fires the on_complete action ref
