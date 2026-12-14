@@ -557,7 +557,8 @@ status in [:completed, :cancelled] → fire: `remind` → ProcessEvent
 `:timer_fired` (+ resolver `escalate/2` if defined? no — remind just records);
 `escalate` → resolver.escalate + event; `expire` → task `:force_complete` with
 outcome `:expired`, record `:task_expired`, then advance the token with
-`assigns %{"task" => %{"outcome" => "expired"}}`. On task completion the engine
+`assigns %{"task" => %{"outcome" => "expired"}}`, or fail the instance at the task when
+none of its flows is selected. On task completion the engine
 cancels remaining timer jobs (`Oban.cancel_job/1`) — the bookkeeping the plan §6.4
 demands.
 

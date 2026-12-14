@@ -29,7 +29,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   alias AshBpmn.Config
   alias AshBpmn.FlightView
   alias AshBpmn.Resources.Token
-  alias AshBpmn.Runtime.{DomainResolver, Interpreter, LiveTokens, Step, TimerLedger}
+  alias AshBpmn.Runtime.{DomainResolver, GiveUp, Interpreter, LiveTokens, Step, TimerLedger}
   alias AshBpmn.Scope
 
   def queue, do: Config.queue()
@@ -98,7 +98,6 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
             resources,
             instance,
             claimed_token,
-            claimed_token.node_id,
             "attempts exhausted before the node ran",
             scope
           )
@@ -275,7 +274,6 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
           resources,
           instance,
           current,
-          current.node_id,
           message,
           scope,
           %{"reason" => to_string(kind), :also => {kind, data}}
@@ -288,7 +286,6 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
           resources,
           instance,
           current,
-          current.node_id,
           describe_failure(failure),
           scope,
           %{"reason" => "unhandled_error", "error_code" => code}
@@ -299,7 +296,6 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
           resources,
           instance,
           current,
-          current.node_id,
           describe_failure(failure),
           scope
         )
@@ -1130,10 +1126,6 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   # ── Instance failure ─────────────────────────────────────────────────────
 
   # The engine giving up, which the token lifecycle spells `:dead` and the instance `:failed`.
-  # The token is killed rather than left `:executing` because `:executing` means "a job is
-  # running this", and nothing is; `AshBpmn.retry_instance/2` finds it by the `token_id` on
-  # the event and brings it back.
-  #
   # One step like any other: the dead token, the `:failed` instance and the event that says why
   # commit together, under the instance's lock, and only while this job's claim still holds.
   # The instance is the locked re-read because the node may have run for a long time: a cancel
@@ -1142,14 +1134,13 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
          resources,
          _instance,
          token,
-         node_id,
          error,
          scope,
          why \\ %{}
        ) do
     resources
     |> step(token, scope, fn locked ->
-      give_up(resources, locked, token, node_id, error, scope, why)
+      GiveUp.write!(resources, locked, token, error, scope, why)
       :failed_permanently
     end)
     |> case do
@@ -1158,52 +1149,6 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
       {:error, :instance_gone} -> {:ok, :skipped}
       {:error, reason} -> {:error, reason}
       {:raised, e, stacktrace} -> reraise(e, stacktrace)
-    end
-  end
-
-  # `why` overrides the default reason, `"max_attempts_exceeded"`, for a give-up that is not
-  # about attempts: an unhandled business error says so, and names its code.
-  defp give_up(resources, instance, token, node_id, error, scope, why) do
-    {also, why} = Map.pop(why, :also)
-    killed = resources.token.kill!(token, Scope.engine(scope))
-    FlightView.token_moved(instance, killed)
-
-    if instance.status == :running do
-      resources.instance.mark_failed!(instance, Scope.engine(scope))
-    end
-
-    resources.process_event.create!(
-      %{
-        instance_id: instance.id,
-        token_id: token.id,
-        kind: :action_failed,
-        node_id: node_id,
-        data:
-          Map.merge(
-            %{
-              "reason" => "max_attempts_exceeded",
-              "attempts" => token.attempts,
-              # Bounded: the event is the engine's diagnostic, not a copy of the host's error
-              # log.
-              "error" => String.slice(error, 0, 500)
-            },
-            why
-          )
-      },
-      Scope.engine(scope)
-    )
-
-    with {kind, data} <- also do
-      resources.process_event.create!(
-        %{
-          instance_id: instance.id,
-          token_id: token.id,
-          kind: kind,
-          node_id: node_id,
-          data: data
-        },
-        Scope.engine(scope)
-      )
     end
   end
 
@@ -1258,11 +1203,10 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
 
       case AshBpmn.Runtime.Routing.error_boundary(graph, token.node_id, code) do
         nil ->
-          give_up(
+          GiveUp.write!(
             resources,
             parent,
             token,
-            token.node_id,
             "child #{instance.id} ended with BPMN error '#{code}' and no error boundary on " <>
               "this call activity catches it",
             parent_scope,

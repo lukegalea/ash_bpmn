@@ -12,6 +12,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 ## [Unreleased]
 
+- A task that expires with no outgoing flow for it fails its instance, with an `:action_failed` event whose reason is `"no_flow_selected"`. It left the token `:executing` and the instance `:running` with nothing on record, and the recovery sweep later ran the node again and opened a second task. `AshBpmn.retry_instance/2` asks again.
 - Cancelling, restarting or superseding an instance while a worker claims one of its tokens succeeds. A claim holds only the token's own row, so it could land between the read of the live tokens and the write that ends them; on a host whose token resource carries an optimistic lock the write was then refused as stale (`Ash.Error.Changes.StaleRecord`) and nothing was stopped. The tokens are now locked as they are read, after the instance. An end event that stops the other branches does the same, where it used to fail and be retried.
 - A task that expires keeps the values promoted before it. The token past an expired task carried no `routing`, so a later gateway, candidate or exclusion that reads `routing.<name>` found null, where after a completed task it found the value. **A running process can take a different flow after an expiry than it took before**: the one its conditions name. A token that passed an expired task before the upgrade is not repaired.
 - Document what a gateway after an expired task reads: `task.outcome` is null there, and `"expired"` only on the task's own outgoing flows. No change in behaviour.
