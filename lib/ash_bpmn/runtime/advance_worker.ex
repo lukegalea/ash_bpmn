@@ -9,7 +9,8 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
 
   Steps:
     1. Load instance + token. No live token is a redelivery: skip.
-    2. Claim token (compare-and-set on status and attempt count); skip on lost race
+    2. Claim token (compare-and-set on status and attempt count). Losing it to another worker
+       ends the job; any other error fails it, and Oban retries a token that is as it was
     3. Dispatch node execution via Interpreter -- the host's work, outside any transaction
     4. Apply effects (create tokens, events, enqueue jobs, etc.) as one
        `AshBpmn.Runtime.Step`: one transaction, under the instance's row lock, and only while
@@ -27,6 +28,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
 
   alias AshBpmn.Config
   alias AshBpmn.FlightView
+  alias AshBpmn.Resources.Token
   alias AshBpmn.Runtime.{DomainResolver, Interpreter, Step, TimerLedger}
   alias AshBpmn.Scope
 
@@ -82,7 +84,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
 
   defp claim_and_run(resources, job, instance, token, scope) do
     # 2. Claim token
-    case claim_token(resources, resources.token, token, scope) do
+    case resources.token.claim(token, Scope.engine(scope)) do
       {:ok, claimed_token} ->
         # The claim is movement too — a token visibly "in progress" between
         # arriving at a node and finishing there.
@@ -104,10 +106,23 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
           run_node(resources, job, instance, claimed_token, scope)
         end
 
-      {:error, _} ->
-        # Lost the race — another worker won
-        {:ok, :lost_race}
+      {:error, error} ->
+        not_claimed(resources, error)
     end
+  end
+
+  # A token somebody else moved is theirs, and this job has nothing left to do. Anything else
+  # -- a statement the database ended, a policy of the host's, a connection lost -- says nothing
+  # about the token, so the job fails and Oban runs it again. Completing it, as this once did,
+  # left an `:active` token that nothing carried.
+  #
+  # The two are told apart by the type of the error, not by looking at the row again: a
+  # connection lost after the claim committed would show a token claimed by somebody, and that
+  # somebody is this job.
+  defp not_claimed(resources, error) do
+    if Token.StatusChanged.lost?(error, resources.token),
+      do: {:ok, :lost_race},
+      else: {:error, error}
   end
 
   defp run_node(resources, job, instance, token, scope) do
@@ -336,7 +351,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
     else
       case resources.token.release(token, Scope.engine(scope)) do
         {:ok, released} -> claim_and_run(resources, job, instance, released, scope)
-        {:error, _} -> {:ok, :lost_race}
+        {:error, error} -> not_claimed(resources, error)
       end
     end
   end
@@ -356,18 +371,6 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(id == ^token.id)
     |> Ash.read_one!(Scope.engine(scope))
-  end
-
-  # ── Token claim ──────────────────────────────────────────────────────────
-
-  # The :claim action's EnsureActiveInDb change re-reads the row inside the
-  # transaction, so a token claimed by a concurrent worker fails here rather
-  # than being executed twice.
-  defp claim_token(resources, _token_module, token, scope) do
-    case resources.token.claim(token, Scope.engine(scope)) do
-      {:ok, claimed} -> {:ok, claimed}
-      {:error, _} -> {:error, :lost_race}
-    end
   end
 
   # ── Parallel join handling ──────────────────────────────────────────────

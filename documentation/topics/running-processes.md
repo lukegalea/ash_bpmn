@@ -31,7 +31,8 @@ From there, every token transition is the same job:
 
 1. **Load and claim.** The job loads token + instance. A token not in `:active`
    state is a redelivery — skip. Claiming flips `:active → :executing` with an
-   optimistic update; if another job won, the loser exits `{:ok, :lost_race}`.
+   optimistic update; if another job won, the loser exits `{:ok, :lost_race}`. A claim
+   the database refused is not a lost race: the job fails, and Oban retries it.
    This claim gate is the idempotency anchor for the whole engine.
 2. **Read the snapshot.** Node lookup comes from `definition.graph` — never from a
    module. A definition whose source has been replaced still executes.
@@ -586,22 +587,45 @@ by importing the hook.
 ## The reconciliation sweep
 
 `AshBpmn.Runtime.SweepWorker` is a plain Oban worker you may put on a cron
-schedule. It finds running instances whose active tokens have no live job —
-lost to a deploy, a cancelled queue, a bug — and re-enqueues their advances
-(idempotent by the claim gate), and reports stuck joins. The sweep is a safety
-net, not the primary driver; the engine is push-based, and the sweep exists so
-"stuck instance" is a detected condition rather than a support ticket.
+schedule:
 
-It also recovers `:executing` tokens whose claim is older than `claim_timeout`:
-the worker that claimed them died mid-node, and nothing else will ever hand the
-claim back. The take-back is a compare-and-set on the status and attempt count
-the sweep read, so a second sweep, or a worker that finished in the meantime,
-makes it a no-op; it records `:sweep_recovered` with `"problem" =>
-"stale_claim"` and re-enqueues the advance, in one step. The attempt count is
-kept, so a node that kills its worker every time is recovered until it runs out
-of `max_attempts` and then fails its instance like any other exhausted node. A
-younger claim is left alone, because the sweep cannot tell a slow worker from a
-dead one by looking — keep the timeout above your slowest service task.
+```elixir
+{Oban.Plugins.Cron,
+ crontab: [{"*/5 * * * *", AshBpmn.Runtime.SweepWorker, queue: :bpmn}]}
+```
+
+It finds running instances whose active tokens have no live job — cancelled by
+hand, or discarded before the step was claimed — and re-enqueues their advances.
+The sweep is a safety net, not the primary driver; the engine is push-based, and
+the sweep exists so "stuck instance" is a detected condition rather than a
+support ticket.
+
+A step that still has a job is left alone, however often the sweep runs: queued,
+snoozed, waiting for a retry or running. So is a token that became active less
+than a minute ago. The sweep asks again under the instance's lock before it
+enqueues anything, so a step that moves meanwhile, or a second sweep, makes it a
+no-op. What it hands on it records as `:sweep_recovered` with `"problem" =>
+"lost_job"`.
+
+It also recovers `:executing` tokens whose claim is older than `claim_timeout`
+and whose job is gone: the worker died mid-node and nothing is left to hand the
+claim back. It records `"problem" => "stale_claim"` and re-enqueues the advance,
+in one step. The attempt count is kept, so a node that kills its worker every
+time is recovered until it runs out of `max_attempts` and then fails its instance
+like any other exhausted node. While the job is live the job does this itself.
+Run Oban's `Lifeline`: it is what puts a dead node's jobs back. Without it, a job
+left `executing` is believed for an hour, or `claim_timeout` if that is longer,
+because the sweep cannot tell a slow worker from a dead one by looking.
+
+A step after a human task is handed on with the outcome that was decided. When
+nothing says what it was any more — a token made by an earlier version, whose job
+Oban has pruned — the step is reported once with `"problem" => "outcome_unknown"`
+and left for a person, because a gateway without the outcome takes its default
+flow.
+
+A step that cannot be handed on is logged and does not stop the others; the
+sweep's job then ends in an error saying how many there were, and the next tick
+tries them again.
 
 It leaves `:waiting` tokens alone. A parked token is not missing a job — it
 correctly has none — so re-enqueuing an advance for it would push a branch past an approval nobody has given or a date that has

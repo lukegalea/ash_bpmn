@@ -549,7 +549,8 @@ defmodule AshBpmn.Runtime.TimerWorker do
                     %{
                       instance_id: instance.id,
                       node_id: next_node_id,
-                      status: :active
+                      status: :active,
+                      parent_token_id: token.id
                     },
                     Scope.engine(scope)
                   )

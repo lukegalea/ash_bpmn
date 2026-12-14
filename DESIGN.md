@@ -136,7 +136,7 @@ keeps the row's pre-assigned version. Multiple published versions coexist;
 - `instance_id, :uuid, allow_nil?: false` belongs_to `:instance`
 - `node_id, :string, allow_nil?: false` (BPMN element id in the snapshot)
 - `status, :atom, one_of [:active, :executing, :consumed, :dead], default :active, allow_nil? false`
-- `parent_token_id, :uuid`
+- `parent_token_id, :uuid` (the token it came from; for one past a human task, the task's)
 - `fork_id, :uuid` (shared id across siblings of one parallel fork)
 - `attempts, :integer, default 0`
 - actions: `:read`, `:create`, `:claim` (update with filter `status == :active`
@@ -518,7 +518,8 @@ Job args: `%{"instance_id" => id, "token_id" => id, "node_id" => binary}`. Worke
 
 1. load instance+token; unless token :active → `{:ok, :skipped}` (idempotent redelivery)
 2. token `:claim` — a compare-and-set in the `UPDATE` on (status `:active`, attempt
-   count read); if it loses the race → `{:ok, :lost_race}`. The claim commits on its
+   count read); if another worker moved the token first → `{:ok, :lost_race}`; any other
+   error fails the job, and Oban retries a token that is as it was. The claim commits on its
    own: it is what marks the token as being worked on while the node runs.
 3. load graph from definition; execute node by type (§6.3) — the host's work (service
    task action, business rule, `ash:call`) runs here, **outside** any transaction.
@@ -594,11 +595,15 @@ answered structurally from the live tokens and the snapshot.
 Sweep (`AshBpmn.Runtime.SweepWorker`): plain Oban worker the host may cron
 (`config :ash_oban`/Oban plugins). For each :running instance:
 
-- `:active` tokens: re-enqueue the advance (idempotent by the claim gate), with a
-  `:sweep_recovered` event, in one step.
-- `:executing` tokens whose claim (`updated_at`) is older than `claim_timeout`
-  (default 300 s): **executing tokens are recovered after `claim_timeout`.** The worker
-  that claimed them is presumed dead. `:recover` sets the token back to `:active` as a
+- **A token with a live advance job is left alone**, whatever its age. Live is `scheduled`
+  (a snoozed job too), `available`, `retryable`, or `executing` for less than an hour (or
+  `claim_timeout`, if longer), for the token's instance and node. By node because a job whose
+  own token has moved on runs the token standing there (§6.2.1). The question is asked again,
+  of the token re-read `FOR UPDATE`, under the instance's lock.
+- `:active` tokens with none, a minute after they became active: re-enqueue the advance, with
+  a `:sweep_recovered` event (`"problem" => "lost_job"`), in one step.
+- `:executing` tokens with none whose claim (`updated_at`) is older than `claim_timeout`
+  (default 300 s): the worker that claimed them is gone and no retry is coming. `:recover` sets the token back to `:active` as a
   compare-and-set on the status and attempt count the sweep read — so a racing sweep,
   or a worker that finished meanwhile, makes it a no-op — and the same step records
   `:sweep_recovered` (`"problem" => "stale_claim"`) and re-enqueues the advance. The
@@ -606,8 +611,14 @@ Sweep (`AshBpmn.Runtime.SweepWorker`): plain Oban worker the host may cron
   every time exhausts `max_attempts` and fails the instance. A worker that was only
   slow loses at its step's claim check and writes nothing; its host action may have run
   twice, so `claim_timeout` must exceed the slowest service task.
+- A step after a human task is handed on with the task's outcome, found through the token's
+  `parent_token_id` or the last job's args. When neither knows, it is reported once
+  (`"problem" => "outcome_unknown"`) and not handed on: a gateway would take its default flow.
 - `:waiting` tokens on a timer with no live wake job: reported (`"problem" =>
   "orphaned_wait"`), never repaired.
+
+Instances are read 200 at a time, their live tokens in one query per batch, and each step is
+handed on in a transaction of its own; one that fails is logged, and the job ends in an error.
 
 ### 6.3 Node execution dispatch (`AshBpmn.Runtime.Interpreter`)
 

@@ -62,6 +62,19 @@ defmodule AshBpmn.Resources.Token do
           index [:subscription_signature, :instance_id],
             where: "status = 'waiting'",
             name: "#{unquote(table)}_waiting_index"
+
+          # Every question the engine asks of an instance reads its tokens by the instance:
+          # each step ("am I the last branch?"), the report, and the sweep, for every running
+          # instance there is. Consumed tokens stay, so without this each of them is a scan of
+          # every token the system has ever made.
+          #
+          # `all_tenants?` because the sweep reads across tenants, and an index leading with the
+          # tenant is no use to it; an instance id is unique without one. Built concurrently: a
+          # host adds this to a table its processes are writing to.
+          index [:instance_id],
+            all_tenants?: true,
+            concurrently: true,
+            name: "#{unquote(table)}_instance_index"
         end
       end
 
@@ -101,8 +114,7 @@ defmodule AshBpmn.Resources.Token do
         # until an event arrives, and that is a correct steady state it may sit in for months.
         # An `:executing` token is mid-flight and its job is either running or lost. Collapsing
         # the two -- which is what parking as `:executing` did -- makes "stuck" and "waiting"
-        # indistinguishable, which is why `Runtime.SweepWorker` recovers only `:active` tokens
-        # and silently abandons both.
+        # indistinguishable, and `Runtime.SweepWorker` has to tell them apart.
         attribute :status, :atom do
           constraints one_of: [:active, :executing, :waiting, :consumed, :dead]
           default :active
@@ -323,11 +335,10 @@ defmodule AshBpmn.Resources.Token do
         # log records action names and "the node failed and handed it back" and "the sweep
         # found it abandoned" are different things to have happened.
         #
-        # The compare-and-set is the whole safety argument. The sweep read the token as
-        # `:executing` at some attempt count; the update only lands if it still is, so a
-        # worker that was merely slow and finished meanwhile, or a retry that already took the
-        # claim back and claimed again, makes this a no-op rather than a second claim on a
-        # token someone is running.
+        # The compare-and-set is the safety argument. The sweep read the token as `:executing`
+        # at some attempt count; the update only lands if it still is, so a worker that was
+        # merely slow and finished meanwhile, or a retry that already took the claim back and
+        # claimed again, makes this fail rather than take a token from under someone running it.
         update :recover do
           accept []
           require_atomic? false
@@ -569,16 +580,45 @@ defmodule AshBpmn.Resources.Token.EnsureStatusInDb do
         if current && current.status == required do
           changeset
         else
-          Ash.Changeset.add_error(changeset,
-            field: :status,
-            message:
-              "token is no longer #{required} (concurrent modification); found " <>
-                inspect(current && current.status)
+          Ash.Changeset.add_error(
+            changeset,
+            AshBpmn.Resources.Token.StatusChanged.exception(
+              required: required,
+              found: current && current.status
+            )
           )
         end
       end
     end)
   end
+end
+
+defmodule AshBpmn.Resources.Token.StatusChanged do
+  @moduledoc """
+  A token transition refused because the token had already moved: the re-read inside the action
+  found it in another status, or gone.
+
+  A type of its own because a caller has to tell it from a fault. The same race caught by the
+  write itself (`AshBpmn.Resources.Token.CompareAndSet`) is an `Ash.Error.Changes.StaleRecord`,
+  and `lost?/2` answers for both.
+  """
+  use Splode.Error, fields: [:required, :found], class: :invalid
+
+  def message(%{required: required, found: found}),
+    do: "token is no longer #{required} (concurrent modification); found #{inspect(found)}"
+
+  @doc "Whether `error`, from a transition of a token of `resource`, says another writer won."
+  @spec lost?(term(), module()) :: boolean()
+  def lost?(%Ash.Error.Invalid{errors: errors}, resource) do
+    Enum.any?(errors, fn
+      %__MODULE__{} -> true
+      # Of this resource: a host's own change on the token may have a stale record of its own.
+      %Ash.Error.Changes.StaleRecord{resource: ^resource} -> true
+      _ -> false
+    end)
+  end
+
+  def lost?(_error, _resource), do: false
 end
 
 defmodule AshBpmn.Resources.Token.CompareAndSet do

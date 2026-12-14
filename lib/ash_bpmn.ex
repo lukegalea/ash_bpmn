@@ -1404,6 +1404,9 @@ defmodule AshBpmn do
             instance_id: instance.id,
             node_id: next_node_id,
             status: :active,
+            # The task's own token. The outcome travels to the next node in the job and nowhere
+            # else, so this is how the sweep finds it again for a job that was lost.
+            parent_token_id: token.id,
             # The routing the token carried into the task carries on past it, as it does past
             # every other node: a value promoted before an approval is read after it.
             routing: token.routing || %{}

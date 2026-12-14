@@ -117,6 +117,63 @@ defmodule AshBpmn.TenancyTest do
     end
   end
 
+  describe "the recovery sweep" do
+    setup do
+      domains = Application.fetch_env!(:ash_bpmn, :ash_domains)
+      Application.put_env(:ash_bpmn, :ash_domains, [AshBpmn.TenantTest.Domain])
+      on_exit(fn -> Application.put_env(:ash_bpmn, :ash_domains, domains) end)
+    end
+
+    test "reads every tenant, and hands each step on in its own" do
+      stranded =
+        for tenant <- [@acme, @globex], into: %{} do
+          scope = Scope.engine(%Scope{tenant: tenant})
+          defn = published_definition!("tenant_sweep", tenant)
+
+          instance =
+            Instance.create!(
+              %{
+                definition_id: defn.id,
+                subject_type: "TestSubject",
+                subject_id: subject!("tenant_sweep").id,
+                execution_context: :live
+              },
+              scope
+            )
+
+          token =
+            Token.create!(
+              %{instance_id: instance.id, node_id: "Service_1", status: :active},
+              scope
+            )
+
+          TestRepo.query!(
+            "UPDATE tenant_bpmn_tokens SET updated_at = now() - interval '1 hour' WHERE id = $1",
+            [Ecto.UUID.dump!(token.id)]
+          )
+
+          {tenant, instance}
+        end
+
+      assert {:ok, :swept} = AshBpmn.Runtime.SweepWorker.perform(%Oban.Job{args: %{}})
+
+      for {tenant, instance} <- stranded do
+        # Read without a tenant, so one written to the wrong tenant is in the list.
+        events = read!(ProcessEvent, nil, instance.id)
+
+        assert :sweep_recovered in Enum.map(events, & &1.kind)
+        assert Enum.uniq(Enum.map(events, & &1.organization_id)) == [tenant]
+
+        # The job it enqueued ran to the end, so the tenant was in its args.
+        assert [:consumed, :consumed] = Enum.map(read!(Token, tenant, instance.id), & &1.status)
+
+        assert Enum.uniq(Enum.map(read!(Token, nil, instance.id), & &1.organization_id)) == [
+                 tenant
+               ]
+      end
+    end
+  end
+
   describe "Scope" do
     test "from_record/2 reads the tenant and domain off the record" do
       published_definition!("scope_from_record", @acme)

@@ -25,12 +25,6 @@
   },
   {
     "law": "07",
-    "file": "lib/ash_bpmn/runtime/sweep_worker.ex",
-    "text": "use Oban.Worker, max_attempts: 1",
-    "reason": "Reviewed 2026-11-30. perform/1 is replay-safe: the sweep only re-enqueues advances, which the claim gate makes idempotent, and recovers stale claims with a compare-and-set on what it read (moduledoc). No unique: is declared on purpose. A unique insert goes through Oban's advisory-lock path, and a lost lock writes no row (AshBpmn.Runtime.Oban insert_production), so declaring it on an engine worker trades a harmless duplicate for a silently lost job."
-  },
-  {
-    "law": "07",
     "file": "lib/ash_bpmn/runtime/timer_worker.ex",
     "text": "use Oban.Worker, max_attempts: 3",
     "reason": "Reviewed 2026-11-30. perform/1 is replay-safe: every firing has a key (task/node/timer index/repetition) that is the same on every retry, and a retry finds its writes already made under that key and adds none (moduledoc). No unique: is declared on purpose. A unique insert goes through Oban's advisory-lock path, and a lost lock writes no row (AshBpmn.Runtime.Oban insert_production), so declaring it on an engine worker trades a harmless duplicate for a silently lost job."

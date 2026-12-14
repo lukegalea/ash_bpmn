@@ -97,7 +97,7 @@ defmodule AshBpmn.RuntimeTest do
         )
 
       # Create a stuck token manually (no advance job enqueued)
-      _token =
+      token =
         Token.create!(
           %{
             instance_id: inst.id,
@@ -106,6 +106,14 @@ defmodule AshBpmn.RuntimeTest do
           },
           authorize?: false
         )
+
+      # Long enough ago that its job cannot still be on the way.
+      TestRepo.query!(
+        "UPDATE bpmn_tokens SET updated_at = now() - interval '1 hour' WHERE id = $1",
+        [
+          Ecto.UUID.dump!(token.id)
+        ]
+      )
 
       # Run sweep
       SweepWorker.perform(%{args: %{}, attempt: 1})

@@ -187,8 +187,9 @@ gateway conditions, never in resolver specs, never in the invoker.
     for months; that is a correct steady state. Leave its status to the engine:
     only the wake that claims it out of `:waiting` (`:claim_waiting`, a
     compare-and-set) may move it, which is what makes delivery redelivery-safe and
-    lets the first of a racing timer, boundary or cancel win. The sweep recovers
-    `:active` and stale `:executing` tokens and deliberately never touches
+    lets the first of a racing timer, boundary or cancel win. The recovery sweep
+    (`AshBpmn.Runtime.SweepWorker`, safe on a cron) hands on an `:active` or stale
+    `:executing` token only when no live job carries it, and never touches
     `:waiting` ones; a wait whose waker is gone is reported, not repaired. Do not
     count `:waiting` tokens as stuck work.
 24. **Retry is for `:failed`; restart is for a new definition.**
@@ -422,10 +423,10 @@ The laws with the most teeth *for this codebase*:
   five, or at its Oban job's ten, whichever runs out first; the timers allow
   three). Double-advance is
   made safe by the token claim gate (rule 14), not by job uniqueness — the
-  runtime workers deliberately declare no `unique:` because a uniqueness window
-  would suppress a legitimate redelivery, and the trigger sweeps declare
-  uniqueness at the insert site instead. Do not "fix" the missing `unique:` on
-  a runtime worker. And remember the inline test shim reads `unique:` differently
+  workers that carry a token or a timer deliberately declare no `unique:` because
+  a uniqueness window would suppress a legitimate redelivery. The sweeps carry
+  nothing and do: the recovery sweep on the worker, the trigger sweeps at the
+  insert site. Do not "fix" the missing `unique:` on the others. And remember the inline test shim reads `unique:` differently
   from production (`AshBpmn.Runtime.Oban`).
 - **#8 — Oban args are string-keyed.** Job args serialize through JSON, so a
   worker reads `args["instance_id"]`, `args["tenant"]`, `args["kind"]`. An

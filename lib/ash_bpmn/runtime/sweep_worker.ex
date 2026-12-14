@@ -3,46 +3,88 @@
 
 defmodule AshBpmn.Runtime.SweepWorker do
   @moduledoc """
-  Oban worker that recovers stuck tokens, and reports waits nothing will ever end.
+  Oban worker that hands on steps that have lost their job, and reports waits nothing will
+  ever end. Safe to put on a cron: a healthy step is left alone however often it runs.
 
-  Three conditions that look alike in a token table and are not alike at all, which is why
-  they get three quite different responses:
+  A step is carried by one `AshBpmn.Runtime.AdvanceWorker` job, and the first question about
+  any token is whether it still has it:
 
-    * An `:active` token is mid-flight and nothing is carrying it -- a restart dropped the
-      job. Re-enqueueing an advance is safe: the claim gate makes it idempotent, so a
-      needless re-enqueue costs a losing claim rather than a doubled advance.
+    * An `:active` token with no live job has been dropped -- its job was cancelled, or
+      discarded with its attempts spent before the claim. The advance is enqueued again, once
+      the token has been `:active` for a minute: a retried instance's token is committed a
+      moment before its job.
 
-    * An `:executing` token whose claim is older than `AshBpmn.Config.claim_timeout/0` was
-      claimed by a worker that is gone -- killed by a deploy, the OOM killer, a node lost
-      mid-job. Nothing will ever hand that claim back, so the sweep takes it back
-      (`:recover`, a compare-and-set on the status and attempt count it read) and re-enqueues
-      the advance. The attempt count survives, so a node that kills its worker every time
-      still reaches `max_attempts` and fails its instance rather than looping. See
-      `recover_stale_claim/4` for why a worker that is merely slow cannot be double-advanced.
+    * An `:executing` token with no live job, whose claim is older than
+      `AshBpmn.Config.claim_timeout/0`, was claimed by a worker that is gone and left nothing
+      to hand the claim back. The sweep takes it back (`:recover`) and enqueues the advance.
+      The attempt count survives, so a node that kills its worker every time still reaches
+      `max_attempts` and fails its instance rather than looping.
 
     * A `:waiting` token is *parked*. No job is queued for it by design, and it may sit
       that way for months. It is not stuck, and re-enqueueing an advance for it would
       carry it past a wait that never happened. The only thing that can be wrong with a
-      parked token is that the thing meant to wake it is gone -- see
-      `orphaned_timer_wait?/1`, which detects that and deliberately does not repair it.
+      parked token is that the thing meant to wake it is gone: a timer wait with no live wake
+      job is reported, once, and deliberately not repaired -- see `report_orphaned_wait/4`.
+
+  ## What counts as a live job
+
+  An advance job for the token's instance and node that is `scheduled` (which is also how Oban
+  keeps a snoozed one), `available`, `retryable` or `executing`. By node rather than by token id
+  alone, because an advance job whose own token has moved on runs whichever token stands at its
+  node: two branches arriving at one node can both be carried by jobs naming one of them. Where
+  several tokens stand at one node, as in a multi-instance activity, the one that lost its job
+  is handed on when the others' jobs have finished.
+
+  An `executing` job is live for an hour, or `claim_timeout` if that is longer. Its worker may
+  be dead, and the sweep cannot tell. Oban's `Lifeline` is what says so: it puts the job back, and
+  the job then takes its own claim back. The hour is `Lifeline`'s own default, and bounds
+  the wait on a host that does not run it.
+
+  The question is asked twice: once for a whole batch with a plain read, so that a healthy step
+  costs no lock, and again on the token re-read under its instance's lock, in the order every other step takes
+  (`AshBpmn.LockOrder`). Two sweeps at once therefore enqueue one job.
+
+  ## What one sweep costs, and what it returns
+
+  Running instances are read 200 at a time, and each batch is four queries: the instances, their
+  live tokens, the advance jobs and the timers' wake jobs. Each step is then handed on in a
+  transaction of its own. One that cannot be is logged and the sweep goes on, and the job then
+  ends in an error naming how many there were: the next one tries them again. With `max_attempts: 1` there is no retry of the sweep itself, only the next tick.
+
+  A sweep is not queued while another is waiting or running (`unique`). Overlap would be
+  harmless, for the reason above, and would double the reads. The window is ten minutes rather
+  than for ever, so a sweep whose node died does not keep the next ones away. The workers that
+  carry a step declare no `unique:`, because a job not inserted there is a step lost; a sweep
+  not inserted is made up for by the next.
 
   ## Finding out whether a job exists
 
   Production matches on `oban_jobs.args` containment; inline test mode reads the ETS store
-  that stands in for the table. That split is `AshBpmn.Runtime.Oban`'s, not a second one
-  invented here -- see `live_wake_job?/1` for why the match is on `args` and not on the
-  `meta` that `AshBpmn.Runtime.Oban.cancel_all/1` uses.
+  that stands in for the table (`AshBpmn.Runtime.Oban.live_args/3`). On `args` and not on the
+  `meta` that `AshBpmn.Runtime.Oban.cancel_all/1` matches on, because advance and catch-timer
+  jobs are inserted with no `meta` at all: a match on it would find nothing for any token.
   """
 
-  use Oban.Worker, max_attempts: 1
+  use Oban.Worker,
+    max_attempts: 1,
+    unique: [period: 600, states: [:scheduled, :available, :executing, :retryable]]
 
   require Ash.Query
+  require Logger
 
-  alias AshBpmn.Config
-  alias AshBpmn.Runtime.CatchTimerWorker
-  alias AshBpmn.Runtime.Oban.TestJobs
-  alias AshBpmn.Runtime.Step
-  alias AshBpmn.Scope
+  alias AshBpmn.{Config, DefinitionLoader, FlightView, Scope}
+  alias AshBpmn.Runtime.{AdvanceWorker, CatchTimerWorker, Step}
+  alias AshBpmn.Runtime.Oban, as: BpmnOban
+
+  @batch 200
+
+  # How long an `:active` token may be without a job before that means anything. The engine
+  # commits the two together, except in `AshBpmn.retry_instance/2`, and on a host whose Oban
+  # uses another repo.
+  @lost_job_grace_seconds 60
+
+  # How long an `executing` job is taken at its word; see the moduledoc.
+  @executing_seconds 3_600
 
   # A parked token with no job is only suspicious once it has had time to acquire one. The
   # advance worker parks the token and inserts the wake job as two separate effects, so a
@@ -59,11 +101,6 @@ defmodule AshBpmn.Runtime.SweepWorker do
   # nothing.
   @timer_signature_prefix "timer:"
 
-  # Every state from which a job will still run. `executing` is in the list on purpose: a
-  # job running right now is emphatically not missing, and omitting it would report every
-  # wait whose timer happened to be firing while the sweep read the table.
-  @live_job_states ~w(scheduled available executing retryable)
-
   def queue, do: Config.queue()
 
   @impl true
@@ -75,146 +112,283 @@ defmodule AshBpmn.Runtime.SweepWorker do
     # macros declare `global? true`, so this read is legal without a tenant --
     # and each instance's own scope is picked up below, so every *write* the
     # sweep makes lands in the right tenant.
-    scope = Scope.system(:sweep)
-
-    # Find all running instances
-    running_instances =
-      resources.instance
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(status == :running)
-      |> Ash.read!(Scope.engine(scope))
-
-    Enum.each(running_instances, fn instance ->
-      sweep_instance(resources, instance, Scope.from_record(instance, actor: scope.actor))
-    end)
-
-    {:ok, :swept}
-  end
-
-  defp sweep_instance(resources, instance, scope) do
-    # One read for both conditions rather than one each: the instance is already in hand and
-    # the two statuses are the only live ones, so splitting it would double the round trips
-    # to produce the same rows.
-    tokens =
-      resources.token
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(instance_id == ^instance.id)
-      |> Ash.Query.filter(status in [:active, :executing, :waiting])
-      |> Ash.read!(Scope.engine(scope))
-
-    Enum.each(tokens, fn token ->
-      case token.status do
-        :active -> re_enqueue_token(resources, token, instance, scope)
-        :executing -> recover_stale_claim(resources, token, instance, scope)
-        :waiting -> report_orphaned_wait(resources, token, instance, scope)
-      end
-    end)
-  end
-
-  # The event and the job commit together, so a sweep that dies between them leaves neither
-  # rather than a recovery the log claims and nothing carries out.
-  defp re_enqueue_token(resources, token, instance, scope) do
-    Step.transaction(resources, fn ->
-      resources.process_event.create!(
-        %{
-          instance_id: instance.id,
-          token_id: token.id,
-          node_id: token.node_id,
-          kind: :sweep_recovered,
-          data: %{}
-        },
-        Scope.engine(scope)
-      )
-
-      enqueue_advance(token, instance, scope)
-    end)
-  end
-
-  # A claim nobody is carrying any more, taken back.
-  #
-  # Only once it is older than `claim_timeout`, which is the same promise the advance worker's
-  # own retry keeps: a node is given that long before anything concludes its worker is gone.
-  # Keep the timeout longer than the slowest service task, because the sweep cannot tell a
-  # dead worker from a slow one by looking -- both are an `:executing` row with an old
-  # `updated_at`, and `oban_jobs` says `executing` for both until Oban's Lifeline rescues the
-  # dead one.
-  #
-  # What it can do is make being wrong about a slow worker harmless to the graph:
-  #
-  #   * the take-back is a compare-and-set (`:recover`) on the status and attempt count read
-  #     above, so a worker that finished in the meantime, or a retry that took the claim back
-  #     first, turns it into a no-op -- two sweeps racing each other included;
-  #   * the slow worker's own step re-reads its token under a row lock and goes ahead only if
-  #     the attempt count is still the one it claimed at. Once the sweep's job has claimed
-  #     again it is not, so the slow worker writes nothing and its job ends `:claim_lost`.
-  #
-  # The host action can run twice in that case -- once in each worker. The token cannot move
-  # twice.
-  #
-  # The attempt count is kept, and the re-claim increments it, so a node that kills its worker
-  # every time is recovered `max_attempts` times and then failed by the claim itself, with the
-  # `:action_failed` event every other exhausted node gets.
-  defp recover_stale_claim(resources, token, instance, scope) do
-    age = claim_age(token)
-
-    if age >= Config.claim_timeout() do
-      # The instance before its token, as every other step takes them: the slow worker's holds
-      # the instance and wants the token, and the event written here refers to the instance.
-      locked = {instance.id, scope}
-
-      Step.transaction(
-        resources,
-        fn _instance ->
-          opts = Keyword.put(Scope.engine(scope), :rollback_on_error?, false)
-
-          case resources.token.recover(token, opts) do
-            {:ok, recovered} ->
-              resources.process_event.create!(
-                %{
-                  instance_id: instance.id,
-                  token_id: token.id,
-                  node_id: token.node_id,
-                  kind: :sweep_recovered,
-                  data: %{
-                    "problem" => "stale_claim",
-                    "claimed_for_seconds" => age,
-                    "attempts" => token.attempts
-                  }
-                },
-                Scope.engine(scope)
-              )
-
-              AshBpmn.FlightView.token_moved(instance, recovered)
-              enqueue_advance(recovered, instance, scope)
-              :recovered
-
-            {:error, _} ->
-              :lost_race
-          end
-        end,
-        lock: locked
-      )
+    case sweep_from(resources, nil, Scope.system(:sweep), 0) do
+      0 -> {:ok, :swept}
+      failed -> {:error, "#{failed} token(s) could not be swept; each is in the log"}
     end
   end
 
-  defp enqueue_advance(token, instance, scope) do
-    AshBpmn.Runtime.Oban.insert(
-      AshBpmn.Runtime.AdvanceWorker,
-      Scope.to_job_args(scope, %{
-        "instance_id" => instance.id,
-        "token_id" => token.id,
-        "node_id" => token.node_id
-      })
+  # One batch of running instances by id, and then the ones after it. Returns how many tokens
+  # failed.
+  defp sweep_from(resources, after_id, scope, failed) do
+    instances = running_instances(resources, after_id, scope)
+    by_id = Map.new(instances, &{&1.id, &1})
+
+    failed =
+      resources
+      |> live_tokens(Map.keys(by_id), scope)
+      |> Enum.filter(&overdue?/1)
+      |> without_jobs()
+      |> Enum.reduce(failed, fn token, failed ->
+        instance = Map.fetch!(by_id, token.instance_id)
+        instance_scope = Scope.from_record(instance, actor: scope.actor)
+
+        case sweep_token(resources, token, instance, instance_scope) do
+          :ok -> failed
+          :failed -> failed + 1
+        end
+      end)
+
+    if length(instances) < @batch,
+      do: failed,
+      else: sweep_from(resources, List.last(instances).id, scope, failed)
+  end
+
+  defp running_instances(resources, after_id, scope) do
+    resources.instance
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(status == :running)
+    |> then(&if(after_id, do: Ash.Query.filter(&1, id > ^after_id), else: &1))
+    |> Ash.Query.sort(id: :asc)
+    |> Ash.Query.limit(@batch)
+    |> Ash.read!(Scope.engine(scope))
+  end
+
+  defp live_tokens(_resources, [], _scope), do: []
+
+  defp live_tokens(resources, instance_ids, scope) do
+    resources.token
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(instance_id in ^instance_ids)
+    |> Ash.Query.filter(status in [:active, :executing, :waiting])
+    |> Ash.read!(Scope.engine(scope))
+  end
+
+  # Each token on its own, so one that cannot be written -- or whose host raises -- costs
+  # itself and not the instances after it.
+  defp sweep_token(resources, token, instance, scope) do
+    result =
+      case token.status do
+        :waiting -> report_orphaned_wait(resources, token, instance, scope)
+        _ -> hand_on(resources, token, instance, scope)
+      end
+
+    case result do
+      {:error, reason} when reason != :instance_gone -> failed(token, describe(reason))
+      _ -> :ok
+    end
+  rescue
+    error -> failed(token, Exception.message(error))
+  catch
+    :exit, reason -> failed(token, Exception.format_exit(reason))
+  end
+
+  defp failed(token, why) do
+    Logger.error(
+      "ash_bpmn sweep: token #{token.id} at #{token.node_id} of instance " <>
+        "#{token.instance_id} could not be swept: #{why}"
+    )
+
+    :failed
+  end
+
+  defp describe(%{__exception__: true} = error), do: Exception.message(error)
+  defp describe(reason), do: inspect(reason)
+
+  # ── Which tokens have something wrong with them ──────────────────────────
+
+  # Long enough in its status for a missing job to mean something.
+  defp overdue?(%{status: :active} = token),
+    do: seconds_in_status(token) >= @lost_job_grace_seconds
+
+  defp overdue?(%{status: :executing} = token),
+    do: seconds_in_status(token) >= Config.claim_timeout()
+
+  defp overdue?(%{status: :waiting} = token), do: timer_wait?(token) and past_grace?(token)
+  defp overdue?(_token), do: false
+
+  # The tokens nothing live carries, or will wake. One query for the steps and one for the waits.
+  defp without_jobs(tokens) do
+    {waits, steps} = Enum.split_with(tokens, &(&1.status == :waiting))
+
+    believed_for = max(@executing_seconds, Config.claim_timeout())
+    since = DateTime.add(DateTime.utc_now(), -believed_for, :second)
+
+    without(steps, AdvanceWorker, ["instance_id", "node_id"], executing_since: since) ++
+      without(waits, CatchTimerWorker, ["token_id"], [])
+  end
+
+  defp without(tokens, worker, keys, opts) do
+    named = fn token ->
+      Map.take(
+        %{
+          "instance_id" => token.instance_id,
+          "node_id" => token.node_id,
+          "token_id" => token.id
+        },
+        keys
+      )
+    end
+
+    live =
+      worker
+      |> BpmnOban.live_args(tokens |> Enum.map(named) |> Enum.uniq(), opts)
+      |> MapSet.new(&Map.take(&1, keys))
+
+    Enum.reject(tokens, &MapSet.member?(live, named.(&1)))
+  end
+
+  # ── A step that has lost its job ─────────────────────────────────────────
+
+  # The instance before its token, as every other step takes them. The event and the job commit
+  # together, so a sweep that dies between them leaves neither.
+  #
+  # The same question again, of the row under the lock: a step that moved since the batch was
+  # read, or was claimed, or was given a job, answers no this time.
+  defp hand_on(resources, token, instance, scope) do
+    Step.transaction(
+      resources,
+      fn locked ->
+        current = lock_token(resources, token, scope)
+
+        if locked.status == :running and current != nil and current.status != :waiting and
+             overdue?(current) and without_jobs([current]) != [],
+           do: enqueue_again(resources, current, locked, scope),
+           else: :left_alone
+      end,
+      lock: {instance.id, scope}
     )
   end
 
-  # Seconds since the claim. `updated_at` is the claim's timestamp because the claim is the
-  # last write a token in `:executing` receives.
-  defp claim_age(%{updated_at: %DateTime{} = at}),
+  defp lock_token(resources, token, scope) do
+    resources.token
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id == ^token.id)
+    |> Ash.Query.lock(:for_update)
+    |> Ash.read_one!(Scope.engine(scope))
+  end
+
+  defp enqueue_again(resources, token, instance, scope) do
+    case task_outcome(resources, token, instance, scope) do
+      {:ok, outcome} ->
+        token = take_back(resources, token, instance, scope)
+
+        args = %{
+          "instance_id" => instance.id,
+          "token_id" => token.id,
+          "node_id" => token.node_id
+        }
+
+        args = if outcome, do: Map.put(args, "task_outcome", outcome), else: args
+        {:ok, _job} = BpmnOban.insert(AdvanceWorker, Scope.to_job_args(scope, args))
+        :handed_on
+
+      :unknown ->
+        report_once(resources, token, instance, scope, %{"problem" => "outcome_unknown"})
+    end
+  end
+
+  defp take_back(resources, %{status: :active} = token, instance, scope) do
+    record!(resources, token, instance, scope, %{
+      "problem" => "lost_job",
+      "active_for_seconds" => seconds_in_status(token)
+    })
+
+    token
+  end
+
+  # The take-back is a compare-and-set on the status and attempt count, under the row lock that
+  # read them. It matters when the worker was slow rather than gone: its own step re-reads the
+  # token and goes ahead only if the attempt count is still the one it claimed at, so once this
+  # advance has claimed, the slow worker writes nothing and its job ends `:claim_lost`. The host
+  # action has then run twice, once in each worker; the token cannot move twice.
+  defp take_back(resources, %{status: :executing} = token, instance, scope) do
+    recovered = resources.token.recover!(token, Scope.engine(scope))
+
+    record!(resources, token, instance, scope, %{
+      "problem" => "stale_claim",
+      "claimed_for_seconds" => seconds_in_status(token),
+      "attempts" => token.attempts
+    })
+
+    FlightView.token_moved(instance, recovered)
+    recovered
+  end
+
+  # The outcome of the human task this token came from, which only the lost job carried to the
+  # node after it. A gateway there reads it as `task.outcome`, and without it would take its
+  # default flow: an approval handed on as a refusal.
+  #
+  # A token names the task's own token as its parent, so the answer is on the task. One made
+  # before tokens did is answered by its last job, if Oban still has it. Failing both, with a
+  # task decided on the way here, the outcome may be lost, and a person decides.
+  defp task_outcome(resources, token, instance, scope) do
+    case tasks_before(resources, token, instance, scope) do
+      [] ->
+        {:ok, nil}
+
+      decided ->
+        own = Enum.find(decided, &(&1.token_id == token.parent_token_id))
+
+        cond do
+          token.parent_token_id -> {:ok, outcome_of(own)}
+          args = last_args(token) -> {:ok, args["task_outcome"]}
+          true -> :unknown
+        end
+    end
+  end
+
+  # An expiry decides the task and sends its token on without an outcome.
+  defp outcome_of(nil), do: nil
+  defp outcome_of(%{outcome: "expired", decided_by_id: nil}), do: nil
+  defp outcome_of(%{outcome: outcome}), do: outcome
+
+  defp tasks_before(resources, token, instance, scope) do
+    graph =
+      DefinitionLoader.load!(resources.definition, instance.definition_id, instance, scope).graph
+
+    nodes =
+      for {_id, %{"to" => to, "from" => from}} <- graph["flows"] || %{},
+          to == token.node_id,
+          get_in(graph, ["nodes", from, "type"]) == "userTask",
+          do: from
+
+    if nodes == [] do
+      []
+    else
+      resources.human_task
+      |> Ash.Query.for_read(:read)
+      |> Ash.Query.filter(
+        instance_id == ^instance.id and node_id in ^nodes and status == :completed
+      )
+      |> Ash.read!(Scope.engine(scope))
+    end
+  end
+
+  defp last_args(token), do: BpmnOban.last_args(AdvanceWorker, %{"token_id" => token.id})
+
+  defp record!(resources, token, instance, scope, data) do
+    resources.process_event.create!(
+      %{
+        instance_id: instance.id,
+        token_id: token.id,
+        node_id: token.node_id,
+        kind: :sweep_recovered,
+        data: data
+      },
+      Scope.engine(scope)
+    )
+  end
+
+  # `updated_at` is when the token entered its status: becoming `:active` and the claim are each
+  # the last write a token in that status receives.
+  defp seconds_in_status(%{updated_at: %DateTime{} = at}),
     do: DateTime.diff(DateTime.utc_now(), at, :second)
 
-  defp claim_age(%{updated_at: %NaiveDateTime{} = at}),
+  defp seconds_in_status(%{updated_at: %NaiveDateTime{} = at}),
     do: NaiveDateTime.diff(NaiveDateTime.utc_now(), at, :second)
+
+  # ── A wait whose waker is gone ───────────────────────────────────────────
 
   # Reported, never repaired -- and that is a decision, not a gap.
   #
@@ -233,32 +407,32 @@ defmodule AshBpmn.Runtime.SweepWorker do
   # timer that never fires is a stalled process, which is bad. A timer fired on the sweep's
   # guess is a process that did the wrong thing, which is worse and is not reversible.
   defp report_orphaned_wait(resources, token, instance, scope) do
-    if orphaned_timer_wait?(token) and not already_reported?(resources, token, scope) do
-      resources.process_event.create!(
-        %{
-          instance_id: instance.id,
-          token_id: token.id,
-          node_id: token.node_id,
-          kind: :sweep_recovered,
-          data: %{
-            # Named, because the other writer of `:sweep_recovered` above means the opposite
-            # thing -- "this was recovered" versus "this cannot be recovered from here".
-            "problem" => "orphaned_wait",
-            "subscription_signature" => token.subscription_signature,
-            "parked_at" => token.parked_at && DateTime.to_iso8601(token.parked_at),
-            # The point of the row. "Parked" is not a condition; "parked for forty days
-            # against a four-hour timer" is, and that is the difference between something a
-            # monitor catches and something a customer reports.
-            "age_seconds" => age_seconds(token)
-          }
-        },
-        Scope.engine(scope)
-      )
-    end
+    report_once(resources, token, instance, scope, %{
+      # Named, because the other writers of `:sweep_recovered` mean the opposite thing --
+      # "this was recovered" versus "this cannot be recovered from here".
+      "problem" => "orphaned_wait",
+      "subscription_signature" => token.subscription_signature,
+      "parked_at" => token.parked_at && DateTime.to_iso8601(token.parked_at),
+      # The point of the row. "Parked" is not a condition; "parked for forty days
+      # against a four-hour timer" is, and that is the difference between something a
+      # monitor catches and something a customer reports.
+      "age_seconds" => age_seconds(token)
+    })
   end
 
-  defp orphaned_timer_wait?(token) do
-    timer_wait?(token) and past_grace?(token) and not live_wake_job?(token)
+  # The sweep runs on a cron and does not repair what it reports, so without this one orphan
+  # writes one row per tick forever: at a minute's cadence a wait stuck for a month buries its
+  # own diagnosis under forty thousand copies of itself, and the log stops being the place you
+  # look.
+  defp report_once(resources, token, instance, scope, %{"problem" => problem} = data) do
+    reported? =
+      resources.process_event
+      |> Ash.Query.for_read(:read)
+      |> Ash.Query.filter(token_id == ^token.id and kind == :sweep_recovered)
+      |> Ash.read!(Scope.engine(scope))
+      |> Enum.any?(&(Map.get(&1.data || %{}, "problem") == problem))
+
+    unless reported?, do: record!(resources, token, instance, scope, data)
   end
 
   defp timer_wait?(%{subscription_signature: signature}) when is_binary(signature),
@@ -275,46 +449,4 @@ defmodule AshBpmn.Runtime.SweepWorker do
 
   defp age_seconds(%{parked_at: nil}), do: nil
   defp age_seconds(%{parked_at: at}), do: DateTime.diff(DateTime.utc_now(), at, :second)
-
-  # The sweep runs on a cron and repairs nothing, so without this one orphan writes one row
-  # per tick forever: at a minute's cadence a wait stuck for a month buries its own diagnosis
-  # under forty thousand copies of itself, and the log stops being the place you look.
-  defp already_reported?(resources, token, scope) do
-    resources.process_event
-    |> Ash.Query.for_read(:read)
-    |> Ash.Query.filter(token_id == ^token.id and kind == :sweep_recovered)
-    |> Ash.read!(Scope.engine(scope))
-    |> Enum.any?(&(Map.get(&1.data || %{}, "problem") == "orphaned_wait"))
-  end
-
-  # Matching on `args`, not on the `meta` that `AshBpmn.Runtime.Oban.cancel_all/1` matches
-  # on, and the difference matters: timer catch jobs are inserted with no `meta` at all
-  # (`Interpreter.timer_catch_job/3`), so a `meta` match would find nothing for any token and
-  # report every parked wait in the system as orphaned. Oban's own migration puts a GIN index
-  # on `args` as well as on `meta`, so containment here is indexed exactly as it is there.
-  defp live_wake_job?(token) do
-    if Config.oban_testing() == :inline do
-      Enum.any?(TestJobs.all(), fn record ->
-        args = Map.get(record, :args)
-
-        Map.get(record, :worker) == CatchTimerWorker and is_map(args) and
-          args["token_id"] == token.id
-      end)
-    else
-      import Ecto.Query, only: [where: 3, limit: 2]
-
-      # Derived rather than written out, so renaming the worker breaks the build instead of
-      # quietly turning every live timer into a reported orphan.
-      worker = Oban.Worker.to_string(CatchTimerWorker)
-
-      query =
-        Oban.Job
-        |> where([j], j.state in ^@live_job_states)
-        |> where([j], j.worker == ^worker)
-        |> where([j], fragment("? @> ?", j.args, ^%{"token_id" => token.id}))
-        |> limit(1)
-
-      Oban.Repo.all(Oban.config(), query) != []
-    end
-  end
 end
