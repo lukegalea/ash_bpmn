@@ -108,6 +108,23 @@ defmodule AshBpmn.RoutingAssignmentTest do
     assert after_task.routing["requested_by_id"] == requester
   end
 
+  test "the routing carries on past an expired task, to the gateway and the task after it" do
+    requester = Ash.UUID.generate()
+    decide("Approver", requester)
+
+    [task] = start_all!("expired_assignment.bpmn", created_by_id: requester)
+    TestJobs.fire!("expire", task.id)
+
+    assert [again] =
+             HumanTask
+             |> Ash.Query.filter(instance_id == ^task.instance_id and node_id == "Again")
+             |> Ash.read!(authorize?: false)
+
+    assert Resolver.role_member("Approver") in candidate_ids(again)
+    refute requester in candidate_ids(again)
+    assert requester in again.excluded_principal_ids
+  end
+
   defp decide(role, requester) do
     DecisionResolver.register("approval.who", fn _inputs ->
       %{outputs: %{"approver_role" => role, "requested_by_id" => requester}}
