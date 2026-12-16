@@ -11,6 +11,8 @@ defmodule AshBpmn.SubjectFieldsTest do
 
   use AshBpmn.DataCase, async: false
 
+  import ExUnit.CaptureIO
+
   alias AshBpmn.Compiler
   alias AshBpmn.Compiler.SubjectFields
   alias AshBpmn.Scope
@@ -135,9 +137,15 @@ defmodule AshBpmn.SubjectFieldsTest do
       publish_definition!("payout_check", review(["subject.amount"]))
       sub = subscribe!("payout_checks", "payout_check")
 
-      published = Subscription.publish!(sub, engine_scope())
+      # A subscription that names its process by key has no definition id: the
+      # check compares only the keys that are set, so Ash has no nil comparison to
+      # warn about.
+      log =
+        capture_io(:stderr, fn ->
+          assert Subscription.publish!(sub, engine_scope()).status == :published
+        end)
 
-      assert published.status == :published
+      refute log =~ "Comparing values with `nil`"
     end
 
     test "publishes when the subject is not the matched record" do

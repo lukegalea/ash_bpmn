@@ -28,6 +28,7 @@ defmodule AshBpmn.Compiler.SubjectFields do
   """
 
   require Ash.Query
+  import Ash.Expr, only: [expr: 1]
 
   alias AshBpmn.{DefinitionLoader, Scope}
 
@@ -227,16 +228,21 @@ defmodule AshBpmn.Compiler.SubjectFields do
   defp found({:ok, %{} = definition}), do: definition
   defp found(_other), do: nil
 
+  # Only the keys that are set are compared: a comparison with nil matches nothing,
+  # and Ash warns about writing one.
+  defp starting(_subscription_resource, nil, nil, _changeset), do: {:ok, []}
+
   defp starting(subscription_resource, key, id, changeset) do
     subscription_resource
     |> Ash.Query.for_read(:read)
-    |> Ash.Query.filter(
-      status in [:draft, :published] and route_kind == :static and
-        ((not is_nil(^key) and process_key == ^key) or
-           (not is_nil(^id) and definition_id == ^id))
-    )
+    |> Ash.Query.filter(status in [:draft, :published] and route_kind == :static)
+    |> Ash.Query.filter(^starts(key, id))
     |> Ash.read(engine(changeset))
   end
+
+  defp starts(key, nil), do: expr(process_key == ^key)
+  defp starts(nil, id), do: expr(definition_id == ^id)
+  defp starts(key, id), do: expr(process_key == ^key or definition_id == ^id)
 
   defp node_warnings(id, %{"type" => "userTask"} = node, resource) do
     (node["exclusions"] || [])
