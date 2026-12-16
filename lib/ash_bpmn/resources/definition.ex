@@ -182,6 +182,7 @@ defmodule AshBpmn.Resources.Definition do
           validate AshBpmn.Resources.Definition.StatusIsDraft
           validate AshBpmn.Resources.Definition.ErrorsEmpty
           change set_attribute(:status, :published)
+          change AshBpmn.Resources.Definition.SubjectFieldWarnings
         end
 
         update :retire do
@@ -318,6 +319,45 @@ defmodule AshBpmn.Resources.Definition.CompileXml do
           |> Ash.Changeset.change_attribute(:graph, nil)
           |> Ash.Changeset.change_attribute(:errors, compile_errors)
       end
+    end
+  end
+end
+
+defmodule AshBpmn.Resources.Definition.SubjectFieldWarnings do
+  @moduledoc """
+  Records, at publish, the exclusions that name a field the subject's resource does
+  not have, for each resource a subscription naming this definition says its
+  subject is, in `graph["warnings"]` beside the compiler's own, and logs each. See
+  `AshBpmn.Compiler.SubjectFields`. Never refuses the publish.
+  """
+
+  use Ash.Resource.Change
+
+  require Logger
+
+  alias AshBpmn.Compiler.SubjectFields
+
+  @impl true
+  def change(changeset, _opts, _context) do
+    graph = Ash.Changeset.get_attribute(changeset, :graph)
+
+    case SubjectFields.for_definition(changeset) do
+      [] ->
+        changeset
+
+      warnings when is_map(graph) ->
+        key = Ash.Changeset.get_attribute(changeset, :key)
+        Enum.each(warnings, &Logger.warning("ash_bpmn definition #{key}: #{&1.message}"))
+        stored = SubjectFields.stored(warnings)
+
+        Ash.Changeset.change_attribute(
+          changeset,
+          :graph,
+          Map.update(graph, "warnings", stored, &((&1 || []) ++ stored))
+        )
+
+      _warnings ->
+        changeset
     end
   end
 end
