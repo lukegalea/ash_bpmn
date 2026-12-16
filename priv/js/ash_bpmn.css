@@ -316,14 +316,25 @@ the element's <g>, so the rules target its shape children.
   padding: 1rem;
 }
 
+/* On a narrow screen the toolbar's rows, and the items in each, wrap onto
+   further lines instead of pushing the page wider than the screen. */
 .ash-bpmn-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
   padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--ash-bpmn-hairline);
   background: var(--ash-bpmn-surface);
+}
+
+.ash-bpmn-toolbar > .ash-bpmn-row {
+  flex-wrap: wrap;
+}
+
+.ash-bpmn-toolbar .ash-bpmn-btn {
+  white-space: nowrap;
 }
 
 .ash-bpmn-canvas-frame {

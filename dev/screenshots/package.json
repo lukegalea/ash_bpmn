@@ -7,6 +7,7 @@
   "type": "module",
   "scripts": {
     "capture": "node capture.mjs",
+    "phone-width": "node phone_width.mjs",
     "install-browser": "playwright install chromium"
   },
   "dependencies": {
