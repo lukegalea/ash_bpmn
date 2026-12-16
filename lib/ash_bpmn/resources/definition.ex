@@ -325,9 +325,9 @@ end
 
 defmodule AshBpmn.Resources.Definition.SubjectFieldWarnings do
   @moduledoc """
-  Records, at publish, the exclusions that name a field the subject's resource does
-  not have, for each resource a subscription naming this definition says its
-  subject is, in `graph["warnings"]` beside the compiler's own, and logs each. See
+  Records, at publish, the exclusions that name a field none of this definition's
+  known subject resources has (those of the subscriptions that start it), in
+  `graph["warnings"]` beside the compiler's own, and logs each. See
   `AshBpmn.Compiler.SubjectFields`. Never refuses the publish.
   """
 

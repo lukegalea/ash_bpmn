@@ -106,8 +106,8 @@ defmodule AshBpmn.Resources.Subscription do
        config-gated the same way.
 
   It also records, without refusing, the exclusions of the process the
-  subscription starts that name a field its subject's resource does not have
-  (`compiled["warnings"]`; see `AshBpmn.Compiler.SubjectFields`).
+  subscription starts that name a field none of the process's known subject
+  resources has (`compiled["warnings"]`; see `AshBpmn.Compiler.SubjectFields`).
 
   On success the expressions are compiled to their **stored form** — source
   text, never a parsed tree, so an upgrade re-evaluates rather than breaks —
@@ -1055,9 +1055,10 @@ end
 defmodule AshBpmn.Resources.Subscription.SubjectFieldWarnings do
   @moduledoc """
   Records, at publish, the exclusions of the process this subscription starts that
-  name a field its subject's resource does not have, in `compiled["warnings"]`, and
-  logs each. See `AshBpmn.Compiler.SubjectFields` for when the subject's resource is
-  known. Never refuses the publish.
+  name a field none of the process's known subject resources has, this
+  subscription's included, in `compiled["warnings"]`, and logs each. See
+  `AshBpmn.Compiler.SubjectFields` for when a subject's resource is known. Never
+  refuses the publish.
   """
 
   use Ash.Resource.Change
