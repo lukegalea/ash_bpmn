@@ -205,6 +205,8 @@ defmodule AshBpmn.Resources.ProcessEvent do
                         # branch is not taken, exactly as for `false`, but the two are recorded
                         # differently because a condition that is silently never true looks
                         # identical to one that is legitimately false and is a far worse bug.
+                        # Also a conditional catch whose subject could not be read when the
+                        # record changed (`"reason" => "subject_unreadable"`).
                         :condition_null,
                         # A terminate end event ended the process. Distinct from
                         # `:instance_completed`, which says the process reached an end; this

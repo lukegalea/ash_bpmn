@@ -162,24 +162,31 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
         |> step_result(resources, job, instance, token, scope)
 
       true ->
-        ctx =
-          instance
-          |> build_context(token, scope, job.args["task_outcome"], node["load"])
-          |> with_decisions(resources, node, scope)
-
-        case dispatch(graph, node_id, node, ctx) do
-          {:ok, effects} ->
-            resources
-            |> step(token, scope, fn locked ->
-              apply_effects(resources, effects, %{ctx | instance: locked}, graph)
-              :advanced
-            end)
-            |> step_result(resources, job, instance, token, scope)
-
+        with {:ok, ctx} <- node_context(resources, job, instance, token, node, scope),
+             {:ok, effects} <- dispatch(graph, node_id, node, ctx) do
+          resources
+          |> step(token, scope, fn locked ->
+            apply_effects(resources, effects, %{ctx | instance: locked}, graph)
+            :advanced
+          end)
+          |> step_result(resources, job, instance, token, scope)
+        else
           failure ->
             node_failed(resources, job, instance, token, failure, scope)
         end
     end
+  end
+
+  # What the node is dispatched with. A read that fails here is the node's failure, like one in
+  # the node itself: left to propagate, it would leave the claim held until it lapses, and after
+  # the last attempt nothing would say why.
+  defp node_context(resources, job, instance, token, node, scope) do
+    {:ok,
+     instance
+     |> build_context(token, scope, job.args["task_outcome"], node["load"])
+     |> with_decisions(resources, node, scope)}
+  rescue
+    e -> {:raised, e, __STACKTRACE__}
   end
 
   # The node's own work. Dispatch is the interpreter deciding what to do -- the host action a

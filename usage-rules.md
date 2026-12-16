@@ -292,8 +292,8 @@ gateway conditions, never in resolver specs, never in the invoker.
 34. **Compute a deadline from the case, in the diagram.** A timer's moment may be
     an expression (`date="= subject.notice_at"`, `duration="= ..."`, a `timeDate`
     or `timeDuration` beginning `=`). It is evaluated once, when the timer is
-    armed, and recorded as an instant; declare every subject path it reads in the
-    node's `ash:load`. Missing data is a timer incident (`:timer_unresolved`, the
+    armed, and recorded as an instant; declare every calculation, aggregate and
+    related path it reads in the node's `ash:load` (an attribute is always there). Missing data is a timer incident (`:timer_unresolved`, the
     instance failed at the node), never a default: write the fallback into the
     expression. A literal date is refused. Deduplicate notices on the firing's
     `key`, never on the event id: delivery is at least once. `until="claimed"`

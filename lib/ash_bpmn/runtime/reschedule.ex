@@ -81,6 +81,9 @@ defmodule AshBpmn.Runtime.Reschedule do
       {:error, :instance_gone} -> {:ok, 0}
       {:error, reason} -> {:error, reason}
     end
+  rescue
+    # Answered, not raised: the host's change decides, as it does for a moment with no answer.
+    e in AshBpmn.SubjectUnreadable -> {:error, e}
   end
 
   defp plan_and_apply(resources, instance, scope) do
