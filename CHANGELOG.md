@@ -34,6 +34,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 - Add `AshBpmn.Changes.StartProcess`, an `after_action` change that starts a published process with the action's record as its subject, in the action's transaction. Options: `process:`, `correlation:`, `started_by:` and a required `execution_context:` that an action's own context value overrides. Additive.
 - Add `AshBpmn.ExecutionContext.from_context/1`, which reads the execution context from an action's context map and answers `{:error, :missing}` or `{:error, :unknown}` for anything that is not one of the four. Additive.
 - Require ash 3.39.1 and update ash_sql and yaml_elixir, clearing EEF-CVE-2026-126333, EEF-CVE-2026-135701, EEF-CVE-2026-137159, EEF-CVE-2026-140867 (ash), EEF-CVE-2026-128360 (ash_sql) and EEF-CVE-2026-140436 (yaml_elixir).
+- Update the locked ash (3.42.1), phoenix_live_view (1.2.18) and postgrex (0.23.1), and the patch releases that came with them, so `mix hex.audit` passes again. The requirements in `mix.exs` are unchanged: a host keeps its own lock.
 
 Requires Elixir 1.20 or later.
 
