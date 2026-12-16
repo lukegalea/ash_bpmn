@@ -34,6 +34,7 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 - Add `AshBpmn.Changes.StartProcess`, an `after_action` change that starts a published process with the action's record as its subject, in the action's transaction. Options: `process:`, `correlation:`, `started_by:` and a required `execution_context:` that an action's own context value overrides. Additive.
 - Add `AshBpmn.ExecutionContext.from_context/1`, which reads the execution context from an action's context map and answers `{:error, :missing}` or `{:error, :unknown}` for anything that is not one of the four. Additive.
 - Require ash 3.39.1 and update ash_sql and yaml_elixir, clearing EEF-CVE-2026-126333, EEF-CVE-2026-135701, EEF-CVE-2026-137159, EEF-CVE-2026-140867 (ash), EEF-CVE-2026-128360 (ash_sql) and EEF-CVE-2026-140436 (yaml_elixir).
+- The toolbar of the designer and the viewer wraps on a narrow screen. Its title row and its buttons stayed on one line, so on a phone (390 px wide) the buttons reached past the edge and made the whole page wider than the screen. The toolbar and each of its rows now wrap, and a button keeps its label on one line. `dev/screenshots/phone_width.mjs` opens the designer and the viewer in the demo app at 390 px and fails when either is wider than the screen. No change at a desktop width.
 
 Requires Elixir 1.20 or later.
 
