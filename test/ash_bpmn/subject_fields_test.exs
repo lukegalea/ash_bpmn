@@ -6,6 +6,8 @@ defmodule AshBpmn.SubjectFieldsTest do
   An exclusion that names a field the subject's resource does not have gets a
   publish-time warning naming the field, wherever a publish knows the subject's
   resource: a subscription's, and a definition's that such a subscription names.
+  With several subject resources known for a process, only a field none of them
+  has is reported.
   """
 
   use AshBpmn.DataCase, async: false
@@ -30,6 +32,23 @@ defmodule AshBpmn.SubjectFieldsTest do
     end)
 
     :ok
+  end
+
+  describe "unknown_fields/2" do
+    test "reports only a field none of the resources has" do
+      graph = Compiler.compile!(review(["subject.created_by_id", "subject.creator_id"]))
+
+      assert [%{field: "creator_id", message: message}] =
+               SubjectFields.unknown_fields(graph, [TriggerTest.Claim, TriggerTest.Payout])
+
+      assert message =~ "excludes 'subject.creator_id'"
+      assert message =~ "(TriggerTest.Claim, TriggerTest.Payout)"
+
+      assert [%{field: "created_by_id"}, %{field: "creator_id"}] =
+               SubjectFields.unknown_fields(graph, [TriggerTest.Payout])
+
+      assert SubjectFields.unknown_fields(graph, []) == []
+    end
   end
 
   describe "warnings/2" do
@@ -89,9 +108,38 @@ defmodule AshBpmn.SubjectFieldsTest do
       assert [%{"path" => "Review_1", "field" => "created_by_id", "message" => message}] =
                published.compiled["warnings"]
 
-      assert message =~ "has no field 'created_by_id'"
+      assert message =~ "no subject resource of this process has a field 'created_by_id'"
       assert log =~ "ash_bpmn subscription payout_reviews"
-      assert log =~ "has no field 'created_by_id'"
+      assert log =~ "has a field 'created_by_id'"
+    end
+
+    test "with two subjects, reports only a field neither has, and publishes" do
+      publish_definition!(
+        "claim_review",
+        review(["subject.created_by_id", "subject.creator_id"])
+      )
+
+      subscribe!("claim_reviews", "claim_review", %{match_resource: "TriggerTest.Claim"})
+      sub = subscribe!("claim_payouts", "claim_review")
+
+      published = Subscription.publish!(sub, engine_scope())
+
+      assert published.status == :published
+
+      assert [%{"field" => "creator_id", "message" => message}] =
+               published.compiled["warnings"]
+
+      assert message =~ "(TriggerTest.Claim, TriggerTest.Payout)"
+    end
+
+    test "with two subjects, a field one of them has is not reported" do
+      publish_definition!("claim_creator", review(["subject.created_by_id"]))
+      subscribe!("claim_creators", "claim_creator", %{match_resource: "TriggerTest.Claim"})
+      sub = subscribe!("claim_creator_payouts", "claim_creator")
+
+      published = Subscription.publish!(sub, engine_scope())
+
+      refute Map.has_key?(published.compiled, "warnings")
     end
 
     test "records nothing when every field is there" do
@@ -131,6 +179,22 @@ defmodule AshBpmn.SubjectFieldsTest do
                Enum.filter(published.graph["warnings"], &(&1["field"] == "created_by_id"))
 
       assert log =~ "ash_bpmn definition late_review"
+    end
+
+    test "with two subjects, a field one of them has is not recorded" do
+      subscribe!("shared_reviews", "shared_review")
+      subscribe!("shared_claims", "shared_review", %{match_resource: "TriggerTest.Claim"})
+
+      draft =
+        Definition.create!(
+          %{key: "shared_review", name: "Shared review", xml: review(["subject.created_by_id"])},
+          engine_scope()
+        )
+
+      published = Definition.publish!(draft, engine_scope())
+
+      assert published.status == :published
+      assert published.graph["warnings"] == []
     end
 
     test "records nothing when no subscription says what the subject is" do
