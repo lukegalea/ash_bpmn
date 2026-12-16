@@ -107,11 +107,7 @@ defmodule AshBpmn.Resources.Subscription do
 
     6. The exclusions of the process the subscription starts name only
        `subject.` fields that one of the process's known subject resources has
-       (`AshBpmn.Compiler.SubjectFields.refusals/2`).
-
-  It also records, without refusing, the exclusions of the process the
-  subscription starts that name a field its subject's resource does not have
-  (`compiled["warnings"]`; see `AshBpmn.Compiler.SubjectFields`).
+       (`AshBpmn.Compiler.SubjectFields.for_subscription/1`).
 
   On success the expressions are compiled to their **stored form** — source
   text, never a parsed tree, so an upgrade re-evaluates rather than breaks —
@@ -411,7 +407,6 @@ defmodule AshBpmn.Resources.Subscription do
 
           change set_attribute(:status, :published)
           change AshBpmn.Resources.Subscription.CompileExpressions
-          change AshBpmn.Resources.Subscription.SubjectFieldWarnings
           # Last, so a refused publish retires nothing: see the moduledoc.
           change AshBpmn.Resources.Subscription.SupersedePredecessor
         end
@@ -1001,7 +996,8 @@ defmodule AshBpmn.Resources.Subscription.SubjectFieldsExist do
   @moduledoc """
   Refuses a publish when the process the subscription starts excludes a `subject.`
   field that none of the process's known subject resources has, this
-  subscription's included. See `AshBpmn.Compiler.SubjectFields.refusals/2`.
+  subscription's included, naming the task, the field and the resources. See
+  `AshBpmn.Compiler.SubjectFields.for_subscription/1`.
   """
 
   use Ash.Resource.Validation
@@ -1010,18 +1006,12 @@ defmodule AshBpmn.Resources.Subscription.SubjectFieldsExist do
 
   @impl true
   def validate(changeset, _opts, _context) do
-    case SubjectFields.subscription_subjects(changeset) do
-      {graph, [_ | _] = resources} when is_map(graph) ->
-        case SubjectFields.refusals(graph, resources) do
-          [] ->
-            :ok
-
-          refusals ->
-            {:error, field: :process_key, message: Enum.map_join(refusals, "; ", & &1.message)}
-        end
-
-      _ ->
+    case SubjectFields.for_subscription(changeset) do
+      [] ->
         :ok
+
+      unknown ->
+        {:error, field: :process_key, message: Enum.map_join(unknown, "; ", & &1.message)}
     end
   end
 end
@@ -1082,40 +1072,6 @@ defmodule AshBpmn.Resources.Subscription.CompileExpressions do
     case Application.spec(:boxic_feel, :vsn) do
       nil -> "unknown"
       vsn -> to_string(vsn)
-    end
-  end
-end
-
-defmodule AshBpmn.Resources.Subscription.SubjectFieldWarnings do
-  @moduledoc """
-  Records, at publish, the exclusions of the process this subscription starts that
-  name a field its subject's resource does not have, in `compiled["warnings"]`, and
-  logs each. See `AshBpmn.Compiler.SubjectFields` for when the subject's resource is
-  known. Never refuses the publish.
-  """
-
-  use Ash.Resource.Change
-
-  require Logger
-
-  alias AshBpmn.Compiler.SubjectFields
-
-  @impl true
-  def change(changeset, _opts, _context) do
-    case SubjectFields.for_subscription(changeset) do
-      [] ->
-        changeset
-
-      warnings ->
-        key = Ash.Changeset.get_attribute(changeset, :key)
-        Enum.each(warnings, &Logger.warning("ash_bpmn subscription #{key}: #{&1.message}"))
-        compiled = Ash.Changeset.get_attribute(changeset, :compiled) || %{}
-
-        Ash.Changeset.change_attribute(
-          changeset,
-          :compiled,
-          Map.put(compiled, "warnings", SubjectFields.stored(warnings))
-        )
     end
   end
 end

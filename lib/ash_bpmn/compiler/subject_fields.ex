@@ -15,14 +15,11 @@ defmodule AshBpmn.Compiler.SubjectFields do
       `match_resource` and the process in `process_key` or `definition_id`;
     * a `Definition` published while such subscriptions name its key or its id.
 
-  Both record what `warnings/2` returns: the subscription in `compiled["warnings"]`,
-  the definition in `graph["warnings"]`, beside the compiler's own warnings. Both
-  also log it. A warning does not block either publish.
-
-  Both publishes refuse what `refusals/2` returns: an exclusion whose field none of
-  the process's known subject resources has. One process may serve several kinds of
-  subject and list the fields of each, so a field one of them lacks is only a
-  warning; a field all of them lack is refused, with its name in the message.
+  Both refuse what `unknown_fields/2` returns, against every subject resource known
+  for the process: an exclusion whose field none of them has. The message names the
+  task, the clause, the field and the resources. One process may serve several
+  kinds of subject and list the fields of each, so a field that only some of them
+  lack is not refused.
 
   A `who` that begins `subject.` is read as a path into the subject, and only its
   first segment is checked: it must name an attribute, a relationship, a calculation
@@ -34,8 +31,8 @@ defmodule AshBpmn.Compiler.SubjectFields do
 
   alias AshBpmn.{DefinitionLoader, Scope}
 
-  @typedoc "A warning, in the compiler's `%{path, message}` shape, with the field it names."
-  @type warning :: %{path: String.t(), message: String.t(), field: String.t()}
+  @typedoc "A warning, in the compiler's `%{path, message}` shape, with the clause and the field it names."
+  @type warning :: %{path: String.t(), message: String.t(), who: String.t(), field: String.t()}
 
   @prefix "subject."
 
@@ -67,53 +64,41 @@ defmodule AshBpmn.Compiler.SubjectFields do
   def subject_resource(_subscription), do: :error
 
   @doc """
-  The warnings for a subscription being published: its subject's resource against the
-  process it starts (`definition_id`, else what `process_key` resolves to, as a new
-  instance would). `[]` when either is not known.
+  What a subscription's publish refuses: the process it starts
+  (`definition_id`, else what `process_key` resolves to, as a new instance would)
+  against its own subject resource and those of the other subscriptions that start
+  the same process. `[]` when the process or its subject is not known.
   """
   @spec for_subscription(Ash.Changeset.t()) :: [warning()]
   def for_subscription(%Ash.Changeset{} = changeset) do
-    subscription = %{
-      kind: Ash.Changeset.get_attribute(changeset, :kind),
-      subject_of: Ash.Changeset.get_attribute(changeset, :subject_of),
-      match_resource: Ash.Changeset.get_attribute(changeset, :match_resource)
-    }
-
-    with :static <- Ash.Changeset.get_attribute(changeset, :route_kind),
-         {:ok, resource} <- subject_resource(subscription),
-         {:ok, definition_resource} <- sibling(changeset, :definition),
-         %{graph: graph} <- started_definition(definition_resource, changeset) do
-      warnings(graph, resource)
-    else
+    case subscription_subjects(changeset) do
+      {graph, resources} when is_map(graph) -> unknown_fields(graph, resources)
       _ -> []
     end
   end
 
   @doc """
-  The warnings for a definition being published: its graph against the subject's
-  resource of every draft or published subscription that starts it by key or by id.
+  What a definition's publish refuses: its graph against the subject
+  resources of every draft or published subscription that starts it by key or by id.
   `[]` when none says what its subject is.
   """
   @spec for_definition(Ash.Changeset.t()) :: [warning()]
   def for_definition(%Ash.Changeset{} = changeset) do
     case Ash.Changeset.get_attribute(changeset, :graph) do
-      graph when is_map(graph) ->
-        changeset |> definition_subjects() |> Enum.flat_map(&warnings(graph, &1))
-
-      _ ->
-        []
+      graph when is_map(graph) -> unknown_fields(graph, definition_subjects(changeset))
+      _ -> []
     end
   end
 
   @doc """
   The exclusions whose `subject.` field none of `resources` has, one per task and
-  field. `[]` when `resources` is empty: with no subject known there is nothing to
-  check against.
+  field, in node order. `[]` when `resources` is empty: with no subject known there
+  is nothing to check against.
   """
-  @spec refusals(map(), [module()]) :: [warning()]
-  def refusals(_graph, []), do: []
+  @spec unknown_fields(map(), [module()]) :: [warning()]
+  def unknown_fields(_graph, []), do: []
 
-  def refusals(graph, [first | _] = resources) do
+  def unknown_fields(graph, [first | _] = resources) do
     missing_everywhere =
       resources
       |> Enum.map(fn resource ->
@@ -130,7 +115,7 @@ defmodule AshBpmn.Compiler.SubjectFields do
       %{
         w
         | message:
-            "userTask '#{w.path}' excludes 'subject.#{w.field}', and no subject resource " <>
+            "userTask '#{w.path}' excludes '#{w.who}', and no subject resource " <>
               "of this process has a field '#{w.field}' (#{names})"
       }
     end)
@@ -200,14 +185,6 @@ defmodule AshBpmn.Compiler.SubjectFields do
     |> Enum.sort_by(&inspect/1)
   end
 
-  @doc "The warnings as a graph stores them: string keys, as they read back."
-  @spec stored([warning()]) :: [map()]
-  def stored(warnings) do
-    Enum.map(warnings, fn w ->
-      %{"path" => w.path, "message" => w.message, "field" => w.field}
-    end)
-  end
-
   defp sibling(changeset, kind) do
     case AshBpmn.Resources.for_domain(Ash.Resource.Info.domain(changeset.resource)) do
       {:ok, %{^kind => module}} when not is_nil(module) -> {:ok, module}
@@ -268,6 +245,7 @@ defmodule AshBpmn.Compiler.SubjectFields do
     |> Enum.map(fn {who, field} ->
       %{
         path: id,
+        who: who,
         field: field,
         message:
           "userTask '#{id}' excludes '#{who}', and the subject's resource " <>
