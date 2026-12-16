@@ -20,6 +20,7 @@ defmodule TriggerTest.Domain do
 
   resources do
     resource TriggerTest.Payout
+    resource TriggerTest.Claim
   end
 end
 
@@ -43,6 +44,28 @@ defmodule TriggerTest.Payout do
 
   actions do
     defaults [:create, :read, :update, :destroy]
+  end
+end
+
+defmodule TriggerTest.Claim do
+  @moduledoc "A second kind of subject, with a creator, for a process that serves two."
+
+  use Ash.Resource, domain: TriggerTest.Domain, data_layer: Ash.DataLayer.Ets
+
+  ets do
+    private? true
+  end
+
+  attributes do
+    uuid_primary_key :id
+
+    attribute :created_by_id, :uuid do
+      public? true
+    end
+  end
+
+  actions do
+    defaults [:create, :read]
   end
 end
 

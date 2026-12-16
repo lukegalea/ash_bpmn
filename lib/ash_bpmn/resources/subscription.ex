@@ -105,6 +105,10 @@ defmodule AshBpmn.Resources.Subscription do
        the same check the compiler runs for a `businessRuleTask`, and
        config-gated the same way.
 
+    6. The exclusions of the process the subscription starts name only
+       `subject.` fields that one of the process's known subject resources has
+       (`AshBpmn.Compiler.SubjectFields.refusals/2`).
+
   It also records, without refusing, the exclusions of the process the
   subscription starts that name a field its subject's resource does not have
   (`compiled["warnings"]`; see `AshBpmn.Compiler.SubjectFields`).
@@ -403,6 +407,7 @@ defmodule AshBpmn.Resources.Subscription do
           validate AshBpmn.Resources.Subscription.MatchAudited
           validate AshBpmn.Resources.Subscription.NotCyclic
           validate AshBpmn.Resources.Subscription.DecisionExists
+          validate AshBpmn.Resources.Subscription.SubjectFieldsExist
 
           change set_attribute(:status, :published)
           change AshBpmn.Resources.Subscription.CompileExpressions
@@ -989,6 +994,35 @@ defmodule AshBpmn.Resources.Subscription.DecisionExists do
     if resolver.exists?(ref), do: :ok, else: {:error, :missing}
   rescue
     e -> {:error, Exception.message(e)}
+  end
+end
+
+defmodule AshBpmn.Resources.Subscription.SubjectFieldsExist do
+  @moduledoc """
+  Refuses a publish when the process the subscription starts excludes a `subject.`
+  field that none of the process's known subject resources has, this
+  subscription's included. See `AshBpmn.Compiler.SubjectFields.refusals/2`.
+  """
+
+  use Ash.Resource.Validation
+
+  alias AshBpmn.Compiler.SubjectFields
+
+  @impl true
+  def validate(changeset, _opts, _context) do
+    case SubjectFields.subscription_subjects(changeset) do
+      {graph, [_ | _] = resources} when is_map(graph) ->
+        case SubjectFields.refusals(graph, resources) do
+          [] ->
+            :ok
+
+          refusals ->
+            {:error, field: :process_key, message: Enum.map_join(refusals, "; ", & &1.message)}
+        end
+
+      _ ->
+        :ok
+    end
   end
 end
 

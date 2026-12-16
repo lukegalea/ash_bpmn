@@ -181,6 +181,7 @@ defmodule AshBpmn.Resources.Definition do
 
           validate AshBpmn.Resources.Definition.StatusIsDraft
           validate AshBpmn.Resources.Definition.ErrorsEmpty
+          validate AshBpmn.Resources.Definition.SubjectFieldsExist
           change set_attribute(:status, :published)
           change AshBpmn.Resources.Definition.SubjectFieldWarnings
         end
@@ -358,6 +359,29 @@ defmodule AshBpmn.Resources.Definition.SubjectFieldWarnings do
 
       _warnings ->
         changeset
+    end
+  end
+end
+
+defmodule AshBpmn.Resources.Definition.SubjectFieldsExist do
+  @moduledoc """
+  Refuses a publish whose exclusions name a `subject.` field that none of the
+  subject resources known for this definition has. See
+  `AshBpmn.Compiler.SubjectFields.refusals/2`.
+  """
+
+  use Ash.Resource.Validation
+
+  alias AshBpmn.Compiler.SubjectFields
+
+  @impl true
+  def validate(changeset, _opts, _context) do
+    with graph when is_map(graph) <- Ash.Changeset.get_attribute(changeset, :graph),
+         [_ | _] = refusals <-
+           SubjectFields.refusals(graph, SubjectFields.definition_subjects(changeset)) do
+      {:error, field: :graph, message: Enum.map_join(refusals, "; ", & &1.message)}
+    else
+      _ -> :ok
     end
   end
 end

@@ -5,7 +5,8 @@ defmodule AshBpmn.SubjectFieldsTest do
   @moduledoc """
   An exclusion that names a field the subject's resource does not have gets a
   publish-time warning naming the field, wherever a publish knows the subject's
-  resource: a subscription's, and a definition's that such a subscription names.
+  resource: a subscription's, and a definition's that such a subscription names. A
+  field that none of the process's known subject resources has is refused.
   """
 
   use AshBpmn.DataCase, async: false
@@ -30,6 +31,22 @@ defmodule AshBpmn.SubjectFieldsTest do
     end)
 
     :ok
+  end
+
+  describe "refusals/2" do
+    test "refuses only a field none of the resources has" do
+      graph = Compiler.compile!(review(["subject.created_by_id", "subject.creator_id"]))
+
+      assert [%{field: "creator_id", message: message}] =
+               SubjectFields.refusals(graph, [TriggerTest.Claim, TriggerTest.Payout])
+
+      assert message =~ "(TriggerTest.Claim, TriggerTest.Payout)"
+
+      assert [%{field: "created_by_id"}, %{field: "creator_id"}] =
+               SubjectFields.refusals(graph, [TriggerTest.Payout])
+
+      assert SubjectFields.refusals(graph, []) == []
+    end
   end
 
   describe "warnings/2" do
@@ -78,8 +95,9 @@ defmodule AshBpmn.SubjectFieldsTest do
   end
 
   describe "a subscription's publish" do
-    test "records and logs the warning, and publishes" do
+    test "warns about a field its own subject lacks and another subject has, and publishes" do
       publish_definition!("payout_review", review(["subject.created_by_id"]))
+      subscribe!("claim_reviews", "payout_review", %{match_resource: "TriggerTest.Claim"})
       sub = subscribe!("payout_reviews", "payout_review")
 
       {published, log} = with_log(fn -> Subscription.publish!(sub, engine_scope()) end)
@@ -92,6 +110,18 @@ defmodule AshBpmn.SubjectFieldsTest do
       assert message =~ "has no field 'created_by_id'"
       assert log =~ "ash_bpmn subscription payout_reviews"
       assert log =~ "has no field 'created_by_id'"
+    end
+
+    test "refuses a field no subject of the process has, naming it" do
+      publish_definition!("payout_typo", review(["subject.creator_id"]))
+      subscribe!("claim_typos", "payout_typo", %{match_resource: "TriggerTest.Claim"})
+      sub = subscribe!("payout_typos", "payout_typo")
+
+      error = assert_raise Ash.Error.Invalid, fn -> Subscription.publish!(sub, engine_scope()) end
+
+      assert Exception.message(error) =~
+               "excludes 'subject.creator_id', and no subject resource of this process " <>
+                 "has a field 'creator_id'"
     end
 
     test "records nothing when every field is there" do
@@ -114,8 +144,9 @@ defmodule AshBpmn.SubjectFieldsTest do
   end
 
   describe "a definition's publish" do
-    test "records the warning in the graph for a subscription naming its key, and publishes" do
+    test "records the warning for a subject that lacks a field another has, and publishes" do
       subscribe!("late_reviews", "late_review")
+      subscribe!("late_claims", "late_review", %{match_resource: "TriggerTest.Claim"})
 
       draft =
         Definition.create!(
@@ -131,6 +162,22 @@ defmodule AshBpmn.SubjectFieldsTest do
                Enum.filter(published.graph["warnings"], &(&1["field"] == "created_by_id"))
 
       assert log =~ "ash_bpmn definition late_review"
+    end
+
+    test "refuses a field none of the subjects its subscriptions name has" do
+      subscribe!("typo_reviews", "typo_review")
+      subscribe!("typo_claims", "typo_review", %{match_resource: "TriggerTest.Claim"})
+
+      draft =
+        Definition.create!(
+          %{key: "typo_review", name: "Typo review", xml: review(["subject.creator_id"])},
+          engine_scope()
+        )
+
+      error = assert_raise Ash.Error.Invalid, fn -> Definition.publish!(draft, engine_scope()) end
+
+      assert Exception.message(error) =~ "excludes 'subject.creator_id'"
+      assert Exception.message(error) =~ "TriggerTest.Claim, TriggerTest.Payout"
     end
 
     test "records nothing when no subscription says what the subject is" do

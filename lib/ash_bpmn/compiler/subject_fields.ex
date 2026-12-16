@@ -19,6 +19,11 @@ defmodule AshBpmn.Compiler.SubjectFields do
   the definition in `graph["warnings"]`, beside the compiler's own warnings. Both
   also log it. A warning does not block either publish.
 
+  Both publishes refuse what `refusals/2` returns: an exclusion whose field none of
+  the process's known subject resources has. One process may serve several kinds of
+  subject and list the fields of each, so a field one of them lacks is only a
+  warning; a field all of them lack is refused, with its name in the message.
+
   A `who` that begins `subject.` is read as a path into the subject, and only its
   first segment is checked: it must name an attribute, a relationship, a calculation
   or an aggregate of the resource. Every other `who` is left alone, as the
@@ -91,25 +96,108 @@ defmodule AshBpmn.Compiler.SubjectFields do
   """
   @spec for_definition(Ash.Changeset.t()) :: [warning()]
   def for_definition(%Ash.Changeset{} = changeset) do
-    graph = Ash.Changeset.get_attribute(changeset, :graph)
+    case Ash.Changeset.get_attribute(changeset, :graph) do
+      graph when is_map(graph) ->
+        changeset |> definition_subjects() |> Enum.flat_map(&warnings(graph, &1))
+
+      _ ->
+        []
+    end
+  end
+
+  @doc """
+  The exclusions whose `subject.` field none of `resources` has, one per task and
+  field. `[]` when `resources` is empty: with no subject known there is nothing to
+  check against.
+  """
+  @spec refusals(map(), [module()]) :: [warning()]
+  def refusals(_graph, []), do: []
+
+  def refusals(graph, [first | _] = resources) do
+    missing_everywhere =
+      resources
+      |> Enum.map(fn resource ->
+        graph |> warnings(resource) |> MapSet.new(&{&1.path, &1.field})
+      end)
+      |> Enum.reduce(&MapSet.intersection/2)
+
+    names = Enum.map_join(resources, ", ", &inspect/1)
+
+    graph
+    |> warnings(first)
+    |> Enum.filter(&MapSet.member?(missing_everywhere, {&1.path, &1.field}))
+    |> Enum.map(fn w ->
+      %{
+        w
+        | message:
+            "userTask '#{w.path}' excludes 'subject.#{w.field}', and no subject resource " <>
+              "of this process has a field '#{w.field}' (#{names})"
+      }
+    end)
+  end
+
+  @doc """
+  The subject resources known for the process a subscription being published starts:
+  its own, and those of the other draft or published subscriptions that start the
+  same process.
+  """
+  @spec subscription_subjects(Ash.Changeset.t()) :: {map() | nil, [module()]}
+  def subscription_subjects(%Ash.Changeset{} = changeset) do
+    own = %{
+      kind: Ash.Changeset.get_attribute(changeset, :kind),
+      subject_of: Ash.Changeset.get_attribute(changeset, :subject_of),
+      match_resource: Ash.Changeset.get_attribute(changeset, :match_resource)
+    }
+
+    with :static <- Ash.Changeset.get_attribute(changeset, :route_kind),
+         {:ok, _resource} <- subject_resource(own),
+         {:ok, definition_resource} <- sibling(changeset, :definition),
+         %{graph: graph} <- started_definition(definition_resource, changeset) do
+      others =
+        case starting(
+               changeset.resource,
+               Ash.Changeset.get_attribute(changeset, :process_key),
+               Ash.Changeset.get_attribute(changeset, :definition_id),
+               changeset
+             ) do
+          {:ok, subscriptions} -> subscriptions
+          _ -> []
+        end
+
+      {graph, resources([own | others])}
+    else
+      _ -> {nil, []}
+    end
+  end
+
+  @doc """
+  The subject resources known for a definition being published: those of every draft
+  or published subscription that starts it by key or by id.
+  """
+  @spec definition_subjects(Ash.Changeset.t()) :: [module()]
+  def definition_subjects(%Ash.Changeset{} = changeset) do
     key = Ash.Changeset.get_attribute(changeset, :key)
 
-    with true <- is_map(graph) and is_binary(key),
+    with true <- is_binary(key),
          {:ok, subscription_resource} <- sibling(changeset, :subscription),
-         {:ok, subscriptions} <- starting(subscription_resource, key, changeset) do
-      subscriptions
-      |> Enum.flat_map(fn subscription ->
-        case subject_resource(subscription) do
-          {:ok, resource} -> [resource]
-          :error -> []
-        end
-      end)
-      |> Enum.uniq()
-      |> Enum.sort_by(&inspect/1)
-      |> Enum.flat_map(&warnings(graph, &1))
+         {:ok, subscriptions} <-
+           starting(subscription_resource, key, changeset.data.id, changeset) do
+      resources(subscriptions)
     else
       _ -> []
     end
+  end
+
+  defp resources(subscriptions) do
+    subscriptions
+    |> Enum.flat_map(fn subscription ->
+      case subject_resource(subscription) do
+        {:ok, resource} -> [resource]
+        :error -> []
+      end
+    end)
+    |> Enum.uniq()
+    |> Enum.sort_by(&inspect/1)
   end
 
   @doc "The warnings as a graph stores them: string keys, as they read back."
@@ -162,14 +250,13 @@ defmodule AshBpmn.Compiler.SubjectFields do
   defp found({:ok, %{} = definition}), do: definition
   defp found(_other), do: nil
 
-  defp starting(subscription_resource, key, changeset) do
-    id = changeset.data.id
-
+  defp starting(subscription_resource, key, id, changeset) do
     subscription_resource
     |> Ash.Query.for_read(:read)
     |> Ash.Query.filter(
       status in [:draft, :published] and route_kind == :static and
-        (process_key == ^key or definition_id == ^id)
+        ((not is_nil(^key) and process_key == ^key) or
+           (not is_nil(^id) and definition_id == ^id))
     )
     |> Ash.read(engine(changeset))
   end
