@@ -15,12 +15,11 @@ defmodule AshBpmn.Compiler.SubjectFields do
       `match_resource` and the process in `process_key` or `definition_id`;
     * a `Definition` published while such subscriptions name its key or its id.
 
-  Both record what `unknown_fields/2` returns, against every subject resource known
-  for the process: an exclusion whose field none of them has. One process may serve
-  several kinds of subject and list the fields of each, so a field that only some of
-  them lack is not reported. The subscription records it in `compiled["warnings"]`,
-  the definition in `graph["warnings"]` beside the compiler's own warnings, and both
-  log it. A warning does not block either publish.
+  Both refuse what `unknown_fields/2` returns, against every subject resource known
+  for the process: an exclusion whose field none of them has. The message names the
+  task, the clause, the field and the resources. One process may serve several
+  kinds of subject and list the fields of each, so a field that only some of them
+  lack is not refused.
 
   A `who` that begins `subject.` is read as a path into the subject, and only its
   first segment is checked: it must name an attribute, a relationship, a calculation
@@ -29,6 +28,7 @@ defmodule AshBpmn.Compiler.SubjectFields do
   """
 
   require Ash.Query
+  import Ash.Expr, only: [expr: 1]
 
   alias AshBpmn.{DefinitionLoader, Scope}
 
@@ -65,7 +65,7 @@ defmodule AshBpmn.Compiler.SubjectFields do
   def subject_resource(_subscription), do: :error
 
   @doc """
-  The warnings for a subscription being published: the process it starts
+  What a subscription's publish refuses: the process it starts
   (`definition_id`, else what `process_key` resolves to, as a new instance would)
   against its own subject resource and those of the other subscriptions that start
   the same process. `[]` when the process or its subject is not known.
@@ -79,7 +79,7 @@ defmodule AshBpmn.Compiler.SubjectFields do
   end
 
   @doc """
-  The warnings for a definition being published: its graph against the subject
+  What a definition's publish refuses: its graph against the subject
   resources of every draft or published subscription that starts it by key or by id.
   `[]` when none says what its subject is.
   """
@@ -186,14 +186,6 @@ defmodule AshBpmn.Compiler.SubjectFields do
     |> Enum.sort_by(&inspect/1)
   end
 
-  @doc "The warnings as a graph stores them: string keys, as they read back."
-  @spec stored([warning()]) :: [map()]
-  def stored(warnings) do
-    Enum.map(warnings, fn w ->
-      %{"path" => w.path, "message" => w.message, "field" => w.field}
-    end)
-  end
-
   defp sibling(changeset, kind) do
     case AshBpmn.Resources.for_domain(Ash.Resource.Info.domain(changeset.resource)) do
       {:ok, %{^kind => module}} when not is_nil(module) -> {:ok, module}
@@ -236,16 +228,21 @@ defmodule AshBpmn.Compiler.SubjectFields do
   defp found({:ok, %{} = definition}), do: definition
   defp found(_other), do: nil
 
+  # Only the keys that are set are compared: a comparison with nil matches nothing,
+  # and Ash warns about writing one.
+  defp starting(_subscription_resource, nil, nil, _changeset), do: {:ok, []}
+
   defp starting(subscription_resource, key, id, changeset) do
     subscription_resource
     |> Ash.Query.for_read(:read)
-    |> Ash.Query.filter(
-      status in [:draft, :published] and route_kind == :static and
-        ((not is_nil(^key) and process_key == ^key) or
-           (not is_nil(^id) and definition_id == ^id))
-    )
+    |> Ash.Query.filter(status in [:draft, :published] and route_kind == :static)
+    |> Ash.Query.filter(^starts(key, id))
     |> Ash.read(engine(changeset))
   end
+
+  defp starts(key, nil), do: expr(process_key == ^key)
+  defp starts(nil, id), do: expr(definition_id == ^id)
+  defp starts(key, id), do: expr(process_key == ^key or definition_id == ^id)
 
   defp node_warnings(id, %{"type" => "userTask"} = node, resource) do
     (node["exclusions"] || [])

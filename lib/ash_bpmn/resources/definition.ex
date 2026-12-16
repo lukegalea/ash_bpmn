@@ -181,8 +181,8 @@ defmodule AshBpmn.Resources.Definition do
 
           validate AshBpmn.Resources.Definition.StatusIsDraft
           validate AshBpmn.Resources.Definition.ErrorsEmpty
+          validate AshBpmn.Resources.Definition.SubjectFieldsExist
           change set_attribute(:status, :published)
-          change AshBpmn.Resources.Definition.SubjectFieldWarnings
         end
 
         update :retire do
@@ -323,41 +323,22 @@ defmodule AshBpmn.Resources.Definition.CompileXml do
   end
 end
 
-defmodule AshBpmn.Resources.Definition.SubjectFieldWarnings do
+defmodule AshBpmn.Resources.Definition.SubjectFieldsExist do
   @moduledoc """
-  Records, at publish, the exclusions that name a field none of this definition's
-  known subject resources has (those of the subscriptions that start it), in
-  `graph["warnings"]` beside the compiler's own, and logs each. See
-  `AshBpmn.Compiler.SubjectFields`. Never refuses the publish.
+  Refuses a publish whose exclusions name a `subject.` field that none of the
+  subject resources known for this definition has, naming the task, the field and
+  the resources. See `AshBpmn.Compiler.SubjectFields.for_definition/1`.
   """
 
-  use Ash.Resource.Change
-
-  require Logger
+  use Ash.Resource.Validation
 
   alias AshBpmn.Compiler.SubjectFields
 
   @impl true
-  def change(changeset, _opts, _context) do
-    graph = Ash.Changeset.get_attribute(changeset, :graph)
-
+  def validate(changeset, _opts, _context) do
     case SubjectFields.for_definition(changeset) do
-      [] ->
-        changeset
-
-      warnings when is_map(graph) ->
-        key = Ash.Changeset.get_attribute(changeset, :key)
-        Enum.each(warnings, &Logger.warning("ash_bpmn definition #{key}: #{&1.message}"))
-        stored = SubjectFields.stored(warnings)
-
-        Ash.Changeset.change_attribute(
-          changeset,
-          :graph,
-          Map.update(graph, "warnings", stored, &((&1 || []) ++ stored))
-        )
-
-      _warnings ->
-        changeset
+      [] -> :ok
+      unknown -> {:error, field: :graph, message: Enum.map_join(unknown, "; ", & &1.message)}
     end
   end
 end
