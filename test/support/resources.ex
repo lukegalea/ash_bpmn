@@ -156,6 +156,7 @@ defmodule AshBpmn.Test.Subject do
   @moduledoc false
   use Ash.Resource,
     domain: AshBpmn.Test.Domain,
+    primary_read_warning?: false,
     data_layer: AshPostgres.DataLayer
 
   @ash_bpmn_kind :not_bpmn
@@ -203,6 +204,7 @@ defmodule AshBpmn.Test.Subject do
   actions do
     read :read do
       primary? true
+      prepare AshBpmn.Test.FailingRead
     end
 
     create :create do

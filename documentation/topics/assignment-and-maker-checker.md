@@ -92,6 +92,22 @@ perfectly good clause — and a library that rewrote those strings would be
 deciding what a clause means. Write the same spelling in the diagram and in the
 change options, and one resolver clause serves both.
 
+## A subject field is checked at publish
+
+The `who` values are passed to the resolver verbatim, but a `subject.<field>`
+exclusion is also checked where a process meets its subject's resource.
+
+- A subscription is checked when its subject is the record it matched
+  (`subject_of` is `event.record_id`, the default).
+- A definition is checked against the subscriptions that start it.
+
+Either publish is refused when an exclusion names a field that none of the
+process's known subject resources has. The error names the task, the clause, the
+field and the resources. One process may serve several kinds of subject and list
+the fields of each, so a field that only some of them lack is accepted. With no
+subject resource known, nothing is checked. `AshBpmn.Compiler.SubjectFields`
+does the check.
+
 ## A decision names who decides
 
 A user task in a diagram also hands the resolver the token's `routing`: the

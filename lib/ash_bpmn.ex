@@ -71,9 +71,10 @@ defmodule AshBpmn do
       has no id to fall back on.
     * `:tenant`, `:correlation_id`.
     * `:subject_type` / `:subject_id` — an alternative to `:subject` for callers that have the
-      identity but not the record. A call activity starting a child uses these, because the
-      parent already read the subject and re-reading it to hand it over would be a query to
-      produce something it has.
+      identity but not the record. The type is `to_string(module)`; any other string names
+      nothing that can be read, and the process fails at its first step. A call activity
+      starting a child uses these, because the parent already read the subject and re-reading
+      it to hand it over would be a query to produce something it has.
     * `:version` — with `:process`, start that published version of the key rather than the
       latest. A call activity with a pinned binding passes it. A version that is a draft, has
       been retired or does not exist is refused, as a key with nothing published is.
@@ -275,7 +276,11 @@ defmodule AshBpmn do
   defp unwrap!({:error, exception}), do: raise(exception)
 
   @spec complete_task(map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def complete_task(task, opts) do
+  def complete_task(task, opts),
+    do: complete_then(task, opts, fn completed, _scope -> completed end)
+
+  # `fun` runs in the completion's own step: if it raises, the task is still open.
+  defp complete_then(task, opts, fun) do
     outcome = Keyword.fetch!(opts, :outcome)
     comment = Keyword.get(opts, :comment)
     actor = Keyword.fetch!(opts, :actor)
@@ -288,7 +293,7 @@ defmodule AshBpmn do
     # task is the human half of a node step, and a crash in the middle of it used to leave a
     # completed task whose token never moved.
     in_step(resources, task.instance_id, scope, fn ->
-      do_complete_task(resources, task, outcome, comment, actor, scope)
+      resources |> do_complete_task(task, outcome, comment, actor, scope) |> fun.(scope)
     end)
   rescue
     e -> {:error, e}
@@ -362,6 +367,48 @@ defmodule AshBpmn do
   end
 
   @doc """
+  Withdraws a standalone task nobody needs to decide any more: what it asked about was
+  settled another way.
+
+  An open or claimed task becomes `:cancelled`, and its timers are cancelled with it. A
+  `:task_cancelled` event records the reason and who withdrew it. No outcome is recorded and
+  no `on_complete` action fires. A task already decided, expired or cancelled is refused with
+  `{:error, exception}`, and so is a process's task: its token waits for it, so end that with
+  `cancel_instance/2`.
+
+  This does not ask whether the actor may withdraw the task. Call it from the host action
+  that settled the matter, inside that action's authorization.
+
+  Options:
+    * `:reason` — required, why, as a string
+    * `:actor` — who withdrew it; its id is recorded
+    * `:tenant` — see `AshBpmn.Scope`; defaults to the task's own
+  """
+  @spec withdraw_task(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def withdraw_task(task, opts) do
+    reason = Keyword.fetch!(opts, :reason)
+    resources = DomainResolver.resolve!()
+    scope = Scope.from_record(task, opts)
+
+    if task.instance_id do
+      {:error,
+       ArgumentError.exception("a process's task is ended by its process: use cancel_instance/2")}
+    else
+      in_step(resources, nil, scope, fn ->
+        # Reloaded, so the timers cancelled are the ones the task has now.
+        task = reload_task!(resources, task, scope)
+        withdrawn = resources.human_task.cancel!(task, Scope.engine(scope))
+        data = %{"reason" => reason, "cancelled_by_id" => actor_id(opts[:actor])}
+        record_task_event(resources, withdrawn, :task_cancelled, data, scope)
+        cancel_task_timers(resources, withdrawn, :task_cancelled, scope)
+        withdrawn
+      end)
+    end
+  rescue
+    e -> {:error, e}
+  end
+
+  @doc """
   Decides a standalone approval task.
 
   Identical to complete_task! but also fires the on_complete action ref
@@ -384,13 +431,16 @@ defmodule AshBpmn do
     actor = Keyword.fetch!(opts, :actor)
     action_ref = on_complete_action(task, outcome)
 
+    # Read before the decision commits: the action it fires is handed the subject, and a
+    # decision whose subject cannot be read is refused rather than recorded and not acted on.
+    read_subject = fn completed, scope ->
+      {completed, action_ref && AshBpmn.Subject.load(completed, scope)}
+    end
+
     with :ok <- standalone_effect_allowed(action_ref, opts[:execution_context]),
-         {:ok, completed} <- complete_task(task, opts) do
+         {:ok, {completed, subject}} <- complete_then(task, opts, read_subject) do
       if action_ref do
         invoker = Config.action_invoker!()
-        scope = Scope.from_record(completed, opts)
-
-        subject = AshBpmn.Subject.load(completed, scope)
 
         ctx = %{
           subject: subject,
@@ -1086,7 +1136,8 @@ defmodule AshBpmn do
   instances). A moment that can no longer be resolved, because the data it reads is now
   missing or of the wrong type, moves nothing on that instance and returns
   `{:error, {:timer_unresolved, details}}`, so the host's change can fail rather than leave a
-  timer armed for data that no longer says so. The timer ledger
+  timer armed for data that no longer says so. Nor does anything move on an instance whose
+  subject could not be read: `{:error, %AshBpmn.SubjectUnreadable{}}`. The timer ledger
   (`AshBpmn.Resources.TimerJob`) is required: it is what records which timers are armed.
   Without it this returns `{:error, :timer_ledger_not_installed}`.
 

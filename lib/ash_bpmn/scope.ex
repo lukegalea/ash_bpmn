@@ -240,9 +240,7 @@ defmodule AshBpmn.Scope do
 
   `engine/2` is no use here. The context flag it sets is recognised by the policy
   the resource macros generate, and a host's own resource has no such policy — so
-  an engine scope on a subject read is simply a denied read, silently swallowed
-  by the `rescue` around it and surfacing much later as a gateway that took the
-  wrong branch.
+  an engine scope on a subject read is simply a denied read.
 
   So this keeps `authorize?: false`, and says why rather than leaving it looking
   like the ninety that were removed. The actor and tenant still travel, so a host

@@ -171,6 +171,30 @@ skips. An instance that is not `:running` — a `:failed` one waiting for
 `AshBpmn.retry_instance/2` — never releases a join early: its failed branch
 comes back on retry and arrives in the ordinary way.
 
+### What the token past a join carries
+
+Every branch has its own `routing`, the values promoted on the way. Past the join there
+is one token, and each name is settled by itself, over the branches that arrived. A
+branch that has no value for a name has no say about it.
+
+| The branches' values for a name | Past the join |
+| --- | --- |
+| the same, as one promoted before the fork or on one branch only | kept |
+| different, and one branch changed it since the fork | the changed value |
+| different, and more than one branch changed it | null |
+
+A null of the last kind is on record: the join's `:node_completed` event has
+`"routing_conflicts"`, with each such name and the value of every branch that had one.
+The process goes on, because a name nothing reads should not stop it. It does not take
+the value of the branch that came last, which would make the way a process goes depend on
+timing. Give two branches two names where both values matter.
+
+A fork inside a branch that goes to the same join counts as part of that branch. The value
+at the fork is found by following `parent_token_id`. A token past an earlier join, or past a
+multi-instance activity, names no parent, so a difference with its value is null too, also
+when only one branch changed it. The key of a multi-instance activity's element
+(`routing.<as>`) ends at the join.
+
 ## Multi-instance activities
 
 A service, send or business rule task, a user task and a call activity can each
@@ -198,8 +222,8 @@ failed one again before the activity is over.
 After a multi-instance **user task**, `task.outcome` is the outcome every element
 shares, and null when they differ, both on the task's own flows and at the next
 gateway. Who answered last makes no difference. A task that expired counts as
-`expired` on the task's own flows and as no outcome at a gateway after it, as for
-a single task. Give the flow or gateway a default for the case where people
+`expired`, on the task's own flows and at a gateway after it, as for a single
+task. Give the flow or gateway a default for the case where people
 disagree. When nothing matches, the last completion is refused if all the
 elements agree, as for a single task; if they differ, or the last one expired,
 the instance fails at the task with the reason `"no_flow_selected"`.
@@ -251,15 +275,23 @@ recorded on the task row:
   an `:expired` notice when a notifier is configured.
 
   The task's own outgoing flows read `task.outcome = "expired"`, so route an
-  expiry there. A gateway placed after the task does not read it today: at that
-  gateway `task.outcome` is null, so `= "expired"` is not true, while
-  `!= "approved"` and `= null` are. With no flow that matches and no default, the
-  gateway fails as it would for any other value.
+  expiry there. A gateway placed after the task reads the same, as it reads a
+  person's answer: `= "expired"` and `!= "approved"` are true there, and `= null`
+  is not. With no flow that matches and no default, the gateway fails as it would
+  for any other value.
 
   A task whose own flows have none for the expiry, and no default, fails the
   instance at the task: the token is dead, the instance `:failed`, and an
   `:action_failed` event with the reason `"no_flow_selected"` names the task.
   `AshBpmn.retry_instance/2` asks again, with a new task and a new deadline.
+
+  A condition on those flows that cannot be evaluated (it runs out of time, or
+  answers with something that is not true or false) may be all right a moment
+  later. The expiry is rolled back, the task stays open, and Oban asks again. When
+  the last of its three attempts fails too, the expiry stands and the instance
+  fails at the task, with an `:action_failed` event that carries the error, the
+  number of attempts and the timer's key. `AshBpmn.retry_instance/2` asks again
+  in the same way.
 
   Values promoted before the task (`routing.<name>`) are kept, as they are when a
   person completes it.
@@ -383,7 +415,8 @@ not touched. Each instance with a moved timer gets one `:timers_rescheduled` eve
 every key with its old and new instant, and the call returns `{:ok, count}`. If a moment
 no longer resolves, nothing on that instance moves and the call returns
 `{:error, {:timer_unresolved, details}}`, so the host's change can fail instead of leaving
-a reminder armed for a date that is gone. Rescheduling reads the timer ledger, so it needs
+a reminder armed for a date that is gone. A subject that cannot be read moves nothing either,
+and returns `{:error, %AshBpmn.SubjectUnreadable{}}`. Rescheduling reads the timer ledger, so it needs
 `AshBpmn.Resources.TimerJob` installed; without it the call returns
 `{:error, :timer_ledger_not_installed}`.
 
@@ -608,6 +641,30 @@ once.
 
 Human tasks never fail the instance by themselves: they wait. Expiry is the
 declared alternative to waiting forever, and it is opt-in per task.
+
+### When the subject cannot be read
+
+A process that is about nothing has no subject, and neither has one whose record
+was deleted, or is hidden by the resource's `:read` action: `subject` is null
+there. A read that *fails* is not that answer. A refused query, a connection that
+was not to be had, a calculation or preparation that raised and a module that no
+longer exists all raise `AshBpmn.SubjectUnreadable`, which names the record and
+the cause, and each step treats it as a failure of its own:
+
+| Step | What happens |
+| --- | --- |
+| Entering a node, whatever its type | Retried like any failed node. After the last attempt the instance fails at the node, with the error on its `:action_failed` event. |
+| `complete_task/2`, `decide/2` | `{:error, %AshBpmn.SubjectUnreadable{}}`. The task is as it was. |
+| A task that expires | The timer's job is retried. After the last attempt the expiry stands and the instance fails at the task. |
+| An escalation | `:escalation_failed` is recorded and the job retried. The resolver is not asked. |
+| `start_instance/2` of a recurring process | `{:error, %AshBpmn.SubjectUnreadable{}}`. Nothing starts and nothing is superseded. |
+| `reschedule_timers/2` | `{:error, %AshBpmn.SubjectUnreadable{}}`. No timer of that instance moves. |
+| A conditional catch, when its record changes | The token stays parked, and a `:condition_null` event says why, with reason `"subject_unreadable"`. That change is not delivered again: the next one asks. |
+
+An instance that failed this way is resumed with `AshBpmn.retry_instance/2` once
+the record can be read. A path in `ash:load` that the resource cannot load does not
+count: only that path is left out. An ordinary attribute is one, and needs no
+declaring.
 
 ### Business errors
 

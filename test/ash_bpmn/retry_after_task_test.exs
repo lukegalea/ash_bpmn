@@ -145,21 +145,40 @@ defmodule AshBpmn.RetryAfterTaskTest do
     assert [_rejected] = tokens_at(instance, "End_rejected")
   end
 
-  test "a step after a task that expired is retried as the expiry left it, with no outcome" do
-    {instance, task} = awaiting_decision!()
+  describe "a step after a task that expired" do
+    setup do
+      {instance, task} = awaiting_decision!()
 
-    AshBpmn.Runtime.TimerWorker.perform(%Oban.Job{
-      id: 1,
-      attempt: 1,
-      max_attempts: 3,
-      args: %{"task_id" => task.id, "kind" => "expire", "domain" => to_string(@domain)}
-    })
+      AshBpmn.Runtime.TimerWorker.perform(%Oban.Job{
+        id: 1,
+        attempt: 1,
+        max_attempts: 3,
+        args: %{"task_id" => task.id, "kind" => "expire", "domain" => to_string(@domain)}
+      })
 
-    fail_at!(instance, "MgrDecision")
-    {:ok, _} = AshBpmn.retry_instance(reload(instance))
+      %{instance: instance}
+    end
 
-    assert [job] = live_jobs(instance)
-    refute Map.has_key?(job.args, "task_outcome")
+    test "is retried with the outcome of the expiry", %{instance: instance} do
+      fail_at!(instance, "MgrDecision")
+      {:ok, _} = AshBpmn.retry_instance(reload(instance))
+
+      assert [%{args: %{"task_outcome" => "expired"}}] = live_jobs(instance)
+    end
+
+    test "is so too when its first job named none, as an earlier version left it out", context do
+      %{instance: instance} = context
+      [job] = live_jobs(instance)
+
+      TestRepo.update_all(from(j in Oban.Job, where: j.id == ^job.id),
+        set: [args: Map.delete(job.args, "task_outcome")]
+      )
+
+      fail_at!(instance, "MgrDecision")
+      {:ok, _} = AshBpmn.retry_instance(reload(instance))
+
+      assert [%{args: %{"task_outcome" => "expired"}}] = live_jobs(instance)
+    end
   end
 
   describe "a token made before tokens named the one they came from" do

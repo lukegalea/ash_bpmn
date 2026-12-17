@@ -155,6 +155,41 @@ defmodule AshBpmn.MultiInstanceJoinTest do
       assert invoked() == ["refuse"]
       assert status(instance) == :completed
     end
+
+    test "elements that all expired read \"expired\" at the gateway after them" do
+      instance = start_approvals!(["p1", "p2"], &on_expired/1)
+      for task <- tasks(instance), do: TestJobs.fire!("expire", task.id)
+
+      assert invoked() == ["grant"]
+      assert status(instance) == :completed
+    end
+
+    test "an element that expired and one that was answered have no outcome in common" do
+      for expire_first? <- [true, false] do
+        Invoker.clear_calls()
+        instance = start_approvals!(["p1", "p2"], &on_expired/1)
+        [first, second] = tasks(instance)
+
+        if expire_first? do
+          TestJobs.fire!("expire", first.id)
+          complete!(second, "approved")
+        else
+          complete!(first, "approved")
+          TestJobs.fire!("expire", second.id)
+        end
+
+        assert invoked() == ["refuse"]
+        assert status(instance) == :completed
+      end
+    end
+
+    defp on_expired(xml) do
+      String.replace(
+        xml,
+        ~s(task.outcome = "approved"</bpmn2:conditionExpression>),
+        ~s(task.outcome = "expired"</bpmn2:conditionExpression>)
+      )
+    end
   end
 
   test "a cancel with some elements done ends the rest, and nothing follows" do

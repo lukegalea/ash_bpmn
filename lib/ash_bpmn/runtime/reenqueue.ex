@@ -84,11 +84,10 @@ defmodule AshBpmn.Runtime.Reenqueue do
     end
   end
 
-  # An expiry decides the task and sends its token on without an outcome.
+  # An expiry decides the task too, as `"expired"`.
   @doc false
   @spec outcome_of(map() | nil) :: String.t() | nil
   def outcome_of(nil), do: nil
-  def outcome_of(%{outcome: "expired", decided_by_id: nil}), do: nil
   def outcome_of(%{outcome: outcome}), do: outcome
 
   # The job past a task names the outcome even when it is nil, so a job without the key is

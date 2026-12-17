@@ -134,7 +134,7 @@ defmodule AshBpmn.Runtime.MultiInstance do
   # `own` is what the task's own flows read as `task.outcome`, and `onward` what the next node
   # reads: the outcome every element shares, or nil when they differ. Taking the last one given
   # would let whoever answers last decide for everybody. `all` are the distinct outcomes, for
-  # saying so. An expiry passes nothing onward, as it passes nothing on from a single task.
+  # saying so. An expiry counts as `"expired"` onward too, as it does past a single task.
   @doc false
   @spec outcomes(map(), map(), Scope.t()) :: %{
           own: String.t() | nil,

@@ -197,12 +197,10 @@ defmodule AshBpmn.Runtime.TimerWorker do
     timer = timer_info(resources, task, job.args, scope)
 
     if Code.ensure_loaded?(resolver) and function_exported?(resolver, :escalate, 2) do
-      ctx = escalation_ctx(resources, task, scope, timer)
-
-      case invoke_escalation(resolver, task, ctx) do
-        {:ok, principals} ->
-          escalated(resources, task, principals, timer, scope, job, ctx)
-
+      with {:ok, ctx} <- escalation_ctx(resources, task, scope, timer),
+           {:ok, principals} <- invoke_escalation(resolver, task, ctx) do
+        escalated(resources, task, principals, timer, scope, job, ctx)
+      else
         {:failed, message} ->
           record_task_event(resources, task, :escalation_failed, scope, %{
             "timer_kind" => "escalate",
@@ -230,6 +228,10 @@ defmodule AshBpmn.Runtime.TimerWorker do
   # The notice goes after the step commits. Expiry routes the graph whether or not anyone is
   # told, so a notifier that fails retries the job, and the retry finds the task already
   # expired and only delivers (`resume_expired_notice/4`).
+  #
+  # A step that fails, as when a condition on the task's flows cannot be evaluated, leaves the
+  # task open and is asked again: what stopped it may pass. Only the last attempt gives up
+  # (`expire_unrouted/6`).
   defp fire_timer(resources, task, "expire", scope, job) do
     fun = fn ->
       case current(resources, task.id, job.args, scope) do
@@ -238,9 +240,62 @@ defmodule AshBpmn.Runtime.TimerWorker do
       end
     end
 
-    task
-    |> locked_step(resources, scope, fun)
-    |> case do
+    case expiry_step(task, resources, scope, fun) do
+      {:ok, {:ok, :expired}} -> deliver_expired(resources, task, scope, job)
+      {:ok, result} -> result
+      {:error, :instance_gone} -> {:ok, :skipped}
+      failure -> expiry_failed(resources, task, failure, scope, job)
+    end
+  end
+
+  defp fire_timer(_resources, _task, kind, _scope, _job) do
+    {:error, "unknown timer kind: #{kind}"}
+  end
+
+  defp expiry_step(task, resources, scope, fun) do
+    locked_step(task, resources, scope, fun)
+  rescue
+    e -> {:raised, e, __STACKTRACE__}
+  end
+
+  # A standalone approval has no token to route and no instance to fail: its expiry is only the
+  # engine's own writes.
+  defp expiry_failed(resources, task, failure, scope, job) do
+    cond do
+      final_attempt?(job) and not is_nil(task.token_id) ->
+        expire_unrouted(resources, task, failure_message(failure), scope, job)
+
+      match?({:raised, _, _}, failure) ->
+        {:raised, e, stacktrace} = failure
+        reraise e, stacktrace
+
+      true ->
+        failure
+    end
+  end
+
+  defp failure_message({:raised, e, _stacktrace}), do: Exception.message(e)
+  defp failure_message({:error, reason}), do: inspect(reason)
+
+  # The last attempt of an expiry that could not be routed. The deadline has passed whatever the
+  # diagram says next, so the expiry stands, and the instance fails at the task with the error,
+  # as it does at any other node the engine runs out of attempts on. Left open, the task would
+  # wait past its deadline with no timer to end it, and nothing would ask again:
+  # `AshBpmn.retry_instance/2` takes up a failed instance, and no call re-arms a spent timer.
+  defp expire_unrouted(resources, task, error, scope, job) do
+    fun = fn ->
+      case current(resources, task.id, job.args, scope) do
+        :over ->
+          {:ok, :skipped}
+
+        {:ok, task} ->
+          record_expiry(resources, task, scope, job)
+          give_up(resources, task, error, scope, job)
+          {:ok, :expired}
+      end
+    end
+
+    case locked_step(task, resources, scope, fun) do
       {:ok, {:ok, :expired}} -> deliver_expired(resources, task, scope, job)
       {:ok, result} -> result
       {:error, :instance_gone} -> {:ok, :skipped}
@@ -248,8 +303,24 @@ defmodule AshBpmn.Runtime.TimerWorker do
     end
   end
 
-  defp fire_timer(_resources, _task, kind, _scope, _job) do
-    {:error, "unknown timer kind: #{kind}"}
+  defp give_up(resources, task, error, scope, job) do
+    token = Ash.get!(resources.token, task.token_id, Scope.engine(scope))
+
+    # Losing the token is ordinary, as it is when the expiry routes.
+    case resources.token.claim_waiting(
+           token,
+           Keyword.put(Scope.engine(scope), :rollback_on_error?, false)
+         ) do
+      {:ok, token} ->
+        GiveUp.write!(resources, load_instance(resources, task, scope), token, error, scope, %{
+          "attempts" => job.attempt,
+          "timer_kind" => "expire",
+          "key" => timer_info(resources, task, job.args, scope).key
+        })
+
+      {:error, _} ->
+        :ok
+    end
   end
 
   defp throw_signal(resources, task_id, name, timer, scope, args) do
@@ -434,7 +505,8 @@ defmodule AshBpmn.Runtime.TimerWorker do
     |> Enum.any?()
   end
 
-  defp expire(resources, task, scope, %Oban.Job{args: args} = job) do
+  # Everything an expiry writes but the token's next move.
+  defp record_expiry(resources, task, scope, %Oban.Job{args: args} = job) do
     # Force complete the task with :expired outcome
     resources.human_task.force_complete!(task, :expired, Scope.engine(scope))
 
@@ -475,6 +547,10 @@ defmodule AshBpmn.Runtime.TimerWorker do
     own = TimerLedger.own_row(resources, args, scope)
     running = Enum.reject([job.id, own && own.oban_job_id], &is_nil/1)
     AshBpmn.cancel_task_timers(resources, task, :task_expired, scope, except: running)
+  end
+
+  defp expire(resources, task, scope, job) do
+    record_expiry(resources, task, scope, job)
 
     # If this is a process task (has token_id), advance the token
     if task.token_id do
@@ -627,7 +703,9 @@ defmodule AshBpmn.Runtime.TimerWorker do
       Scope.to_job_args(scope, %{
         "instance_id" => instance.id,
         "token_id" => new_token.id,
-        "node_id" => node_id
+        "node_id" => node_id,
+        # What the next node reads as `task.outcome`, as past a completed task.
+        "task_outcome" => "expired"
       })
     )
   end
@@ -842,17 +920,22 @@ defmodule AshBpmn.Runtime.TimerWorker do
     instance = load_instance(resources, task, scope)
     node = instance && node_config(resources, instance, task, scope)
 
-    %{
-      tenant: scope.tenant || Map.get(task, :organization_id),
-      instance: instance,
-      subject: AshBpmn.Subject.load(instance || task, scope, (node && node["load"]) || []),
-      task: task,
-      candidates: Notices.candidates(resources, task, scope),
-      exclusions: task.excluded_principal_ids || [],
-      timer: timer,
-      actor: scope.actor,
-      assigns: %{}
-    }
+    {:ok,
+     %{
+       tenant: scope.tenant || Map.get(task, :organization_id),
+       instance: instance,
+       subject: AshBpmn.Subject.load(instance || task, scope, (node && node["load"]) || []),
+       task: task,
+       candidates: Notices.candidates(resources, task, scope),
+       exclusions: task.excluded_principal_ids || [],
+       timer: timer,
+       actor: scope.actor,
+       assigns: %{}
+     }}
+  rescue
+    # The resolver is not asked about a subject nobody could read. Recorded and retried, as an
+    # answer it could not give is.
+    e in AshBpmn.SubjectUnreadable -> {:failed, Exception.message(e)}
   end
 
   # The firing's identity (DESIGN.md §11.4). "index" is the timer's position in its node's

@@ -212,7 +212,7 @@ defmodule AshBpmn.SweepLostJobTest do
       assert Ash.reload!(token).status == :active
     end
 
-    test "that expired is handed on as the expiry left it, with no outcome" do
+    test "that expired is handed on with the outcome of the expiry" do
       {instance, task} = awaiting_decision!()
 
       AshBpmn.Runtime.TimerWorker.perform(%Oban.Job{
@@ -223,15 +223,13 @@ defmodule AshBpmn.SweepLostJobTest do
       })
 
       [token] = tokens_at(instance, "MgrDecision")
-      [expired] = live_jobs(instance)
-      refute Map.has_key?(expired.args, "task_outcome")
+      assert [%{args: %{"task_outcome" => "expired"}}] = live_jobs(instance)
       lose_jobs!(instance)
       stand_for!(token, @hour)
 
       assert {:ok, :swept} = sweep()
 
-      assert [job] = live_jobs(instance)
-      refute Map.has_key?(job.args, "task_outcome")
+      assert [%{args: %{"task_outcome" => "expired"}}] = live_jobs(instance)
     end
   end
 
@@ -300,7 +298,7 @@ defmodule AshBpmn.SweepLostJobTest do
     instance =
       Instance.create!(%{
         definition_id: publish!("linear.bpmn").id,
-        subject_type: "TestSubject",
+        subject_type: to_string(AshBpmn.Test.Subject),
         subject_id: Ash.UUID.generate(),
         execution_context: :live
       })

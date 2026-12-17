@@ -54,6 +54,8 @@ gateway conditions, never in resolver specs, never in the invoker.
    records the cancellation on the ledger row with a reason
    (`record_cancelled`): Oban keeps no reason for a cancelled job and prunes the
    job itself, so the ledger row is the only answer to "why did this never fire?".
+   To close a standalone task that no longer needs a decision, call
+   `AshBpmn.withdraw_task/2` with a `reason:`, never the task's own `cancel` action.
 7. **The interpreter reads the snapshot, never a module.** The engine loads
    `definition.graph`. Do not introduce compile-time module references into
    execution paths.
@@ -290,8 +292,8 @@ gateway conditions, never in resolver specs, never in the invoker.
 34. **Compute a deadline from the case, in the diagram.** A timer's moment may be
     an expression (`date="= subject.notice_at"`, `duration="= ..."`, a `timeDate`
     or `timeDuration` beginning `=`). It is evaluated once, when the timer is
-    armed, and recorded as an instant; declare every subject path it reads in the
-    node's `ash:load`. Missing data is a timer incident (`:timer_unresolved`, the
+    armed, and recorded as an instant; declare every calculation, aggregate and
+    related path it reads in the node's `ash:load` (an attribute is always there). Missing data is a timer incident (`:timer_unresolved`, the
     instance failed at the node), never a default: write the fallback into the
     expression. A literal date is refused. Deduplicate notices on the firing's
     `key`, never on the event id: delivery is at least once. `until="claimed"`
