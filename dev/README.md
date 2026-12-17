@@ -59,3 +59,11 @@ node dev/screenshots/capture.mjs
 writes the images in `documentation/assets/`. Requires `npx playwright install
 chromium` once. Regenerate whenever the LiveViews change — a stale screenshot is
 worse than none.
+
+```bash
+node dev/screenshots/phone_width.mjs
+```
+
+opens the designer and an instance in the viewer at a phone's width (390 px)
+and fails, naming what reaches past the edge, when either page is wider than
+the screen. Run it after a change to the toolbar or the panels.

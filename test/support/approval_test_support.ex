@@ -22,6 +22,7 @@ defmodule AshBpmn.ApprovalTestSupport do
     @moduledoc false
     use Ash.Resource,
       domain: AshBpmn.ApprovalTestSupport.Domain,
+      primary_read_warning?: false,
       data_layer: AshPostgres.DataLayer
 
     postgres do
@@ -47,6 +48,7 @@ defmodule AshBpmn.ApprovalTestSupport do
     actions do
       read :read do
         primary? true
+        prepare AshBpmn.Test.FailingRead
       end
 
       create :create do

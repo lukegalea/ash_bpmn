@@ -376,7 +376,8 @@ not touched. Each instance with a moved timer gets one `:timers_rescheduled` eve
 every key with its old and new instant, and the call returns `{:ok, count}`. If a moment
 no longer resolves, nothing on that instance moves and the call returns
 `{:error, {:timer_unresolved, details}}`, so the host's change can fail instead of leaving
-a reminder armed for a date that is gone. Rescheduling reads the timer ledger, so it needs
+a reminder armed for a date that is gone. A subject that cannot be read moves nothing either,
+and returns `{:error, %AshBpmn.SubjectUnreadable{}}`. Rescheduling reads the timer ledger, so it needs
 `AshBpmn.Resources.TimerJob` installed; without it the call returns
 `{:error, :timer_ledger_not_installed}`.
 
@@ -601,6 +602,30 @@ once.
 
 Human tasks never fail the instance by themselves: they wait. Expiry is the
 declared alternative to waiting forever, and it is opt-in per task.
+
+### When the subject cannot be read
+
+A process that is about nothing has no subject, and neither has one whose record
+was deleted, or is hidden by the resource's `:read` action: `subject` is null
+there. A read that *fails* is not that answer. A refused query, a connection that
+was not to be had, a calculation or preparation that raised and a module that no
+longer exists all raise `AshBpmn.SubjectUnreadable`, which names the record and
+the cause, and each step treats it as a failure of its own:
+
+| Step | What happens |
+| --- | --- |
+| Entering a node, whatever its type | Retried like any failed node. After the last attempt the instance fails at the node, with the error on its `:action_failed` event. |
+| `complete_task/2`, `decide/2` | `{:error, %AshBpmn.SubjectUnreadable{}}`. The task is as it was. |
+| A task that expires | The timer's job is retried. After the last attempt the expiry stands and the instance fails at the task. |
+| An escalation | `:escalation_failed` is recorded and the job retried. The resolver is not asked. |
+| `start_instance/2` of a recurring process | `{:error, %AshBpmn.SubjectUnreadable{}}`. Nothing starts and nothing is superseded. |
+| `reschedule_timers/2` | `{:error, %AshBpmn.SubjectUnreadable{}}`. No timer of that instance moves. |
+| A conditional catch, when its record changes | The token stays parked, and a `:condition_null` event says why, with reason `"subject_unreadable"`. That change is not delivered again: the next one asks. |
+
+An instance that failed this way is resumed with `AshBpmn.retry_instance/2` once
+the record can be read. A path in `ash:load` that the resource cannot load does not
+count: only that path is left out. An ordinary attribute is one, and needs no
+declaring.
 
 ### Business errors
 

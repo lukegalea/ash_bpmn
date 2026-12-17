@@ -13,10 +13,21 @@
 # signal-exception test needs a resource that is both audited and cyclic, so
 # the cycle check — not the audit check — is what the assertion exercises.)
 
+defmodule TriggerTest.Domain do
+  @moduledoc "A process reads the record it is about, and Ash reads nothing without a domain."
+
+  use Ash.Domain, validate_config_inclusion?: false
+
+  resources do
+    resource TriggerTest.Payout
+    resource TriggerTest.Claim
+  end
+end
+
 defmodule TriggerTest.Payout do
   @moduledoc "An audited stand-in for a host resource a subscription could watch."
 
-  use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Ets
+  use Ash.Resource, domain: TriggerTest.Domain, data_layer: Ash.DataLayer.Ets
 
   ets do
     private? true
@@ -33,6 +44,28 @@ defmodule TriggerTest.Payout do
 
   actions do
     defaults [:create, :read, :update, :destroy]
+  end
+end
+
+defmodule TriggerTest.Claim do
+  @moduledoc "A second kind of subject, with a creator, for a process that serves two."
+
+  use Ash.Resource, domain: TriggerTest.Domain, data_layer: Ash.DataLayer.Ets
+
+  ets do
+    private? true
+  end
+
+  attributes do
+    uuid_primary_key :id
+
+    attribute :created_by_id, :uuid do
+      public? true
+    end
+  end
+
+  actions do
+    defaults [:create, :read]
   end
 end
 

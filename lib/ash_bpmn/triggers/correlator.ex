@@ -480,30 +480,61 @@ defmodule AshBpmn.Triggers.Correlator do
       |> Ash.Query.filter(id == ^token.instance_id)
       |> Ash.read_one!(AshBpmn.Scope.engine(ctx.scope))
 
-    subject =
-      AshBpmn.Subject.load(
-        instance,
-        ctx.scope,
-        get_in(graph, ["nodes", node_id, "load"]) || []
-      )
+    case conditional_subject(instance, get_in(graph, ["nodes", node_id, "load"]), ctx) do
+      {:ok, subject} ->
+        expr_ctx = %{
+          "subject" => Feel.to_feel_value(subject),
+          "routing" => Feel.to_feel_value(token.routing || %{})
+        }
 
-    expr_ctx = %{
-      "subject" => Feel.to_feel_value(subject),
-      "routing" => Feel.to_feel_value(token.routing || %{})
-    }
+        condition = get_in(graph, ["nodes", node_id, "catch", "condition"])
 
-    condition = get_in(graph, ["nodes", node_id, "catch", "condition"])
+        case Feel.evaluate_condition(condition, expr_ctx) do
+          {:ok, true} ->
+            wake(token, node_id, feel_ctx, ctx, graph)
 
-    case Feel.evaluate_condition(condition, expr_ctx) do
-      {:ok, true} ->
-        wake(token, node_id, feel_ctx, ctx, graph)
+          # False is the ordinary answer -- most updates to a watched record do not satisfy the
+          # condition -- and null means the condition could not be answered, which is not a reason
+          # to wake. Neither is recorded: one row per non-matching write would bury the log.
+          _ ->
+            :ok
+        end
 
-      # False is the ordinary answer -- most updates to a watched record do not satisfy the
-      # condition -- and null means the condition could not be answered, which is not a reason
-      # to wake. Neither is recorded: one row per non-matching write would bury the log.
-      _ ->
-        :ok
+      {:error, unreadable} ->
+        record_unreadable(token, node_id, feel_ctx, unreadable, ctx)
     end
+  end
+
+  defp conditional_subject(instance, load, ctx) do
+    {:ok, AshBpmn.Subject.load(instance, ctx.scope, load || [])}
+  rescue
+    e in AshBpmn.SubjectUnreadable -> {:error, e}
+  end
+
+  # Whether the condition holds is not known, so the token stays parked, and the event's other
+  # tokens are still asked. On record, unlike a null: the event is not delivered again, and the
+  # token waits for the record's next change. Logged as well, because a statement the database
+  # refused has ended this event's transaction, and the row goes with it.
+  defp record_unreadable(token, node_id, feel_ctx, unreadable, ctx) do
+    message = Exception.message(unreadable)
+    Logger.error("ash_bpmn conditional catch #{node_id} of #{token.instance_id}: #{message}")
+
+    ctx.resources.process_event.create!(
+      %{
+        instance_id: token.instance_id,
+        token_id: token.id,
+        node_id: node_id,
+        kind: :condition_null,
+        data: %{
+          "reason" => "subject_unreadable",
+          "error" => String.slice(message, 0, 500),
+          "event_id" => feel_ctx[@event]["id"]
+        }
+      },
+      AshBpmn.Scope.engine(ctx.scope)
+    )
+
+    :ok
   end
 
   defp expected_key(graph, node_id, feel_ctx) do
