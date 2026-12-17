@@ -134,7 +134,7 @@ defmodule AshBpmn.TenancyTest do
             Instance.create!(
               %{
                 definition_id: defn.id,
-                subject_type: "TestSubject",
+                subject_type: to_string(AshBpmn.Test.Subject),
                 subject_id: subject!("tenant_sweep").id,
                 execution_context: :live
               },

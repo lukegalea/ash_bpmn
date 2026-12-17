@@ -105,6 +105,10 @@ defmodule AshBpmn.Resources.Subscription do
        the same check the compiler runs for a `businessRuleTask`, and
        config-gated the same way.
 
+    6. The exclusions of the process the subscription starts name only
+       `subject.` fields that one of the process's known subject resources has
+       (`AshBpmn.Compiler.SubjectFields.for_subscription/1`).
+
   On success the expressions are compiled to their **stored form** — source
   text, never a parsed tree, so an upgrade re-evaluates rather than breaks —
   and the FEEL engine that validated them is stamped alongside
@@ -399,6 +403,7 @@ defmodule AshBpmn.Resources.Subscription do
           validate AshBpmn.Resources.Subscription.MatchAudited
           validate AshBpmn.Resources.Subscription.NotCyclic
           validate AshBpmn.Resources.Subscription.DecisionExists
+          validate AshBpmn.Resources.Subscription.SubjectFieldsExist
 
           change set_attribute(:status, :published)
           change AshBpmn.Resources.Subscription.CompileExpressions
@@ -984,6 +989,30 @@ defmodule AshBpmn.Resources.Subscription.DecisionExists do
     if resolver.exists?(ref), do: :ok, else: {:error, :missing}
   rescue
     e -> {:error, Exception.message(e)}
+  end
+end
+
+defmodule AshBpmn.Resources.Subscription.SubjectFieldsExist do
+  @moduledoc """
+  Refuses a publish when the process the subscription starts excludes a `subject.`
+  field that none of the process's known subject resources has, this
+  subscription's included, naming the task, the field and the resources. See
+  `AshBpmn.Compiler.SubjectFields.for_subscription/1`.
+  """
+
+  use Ash.Resource.Validation
+
+  alias AshBpmn.Compiler.SubjectFields
+
+  @impl true
+  def validate(changeset, _opts, _context) do
+    case SubjectFields.for_subscription(changeset) do
+      [] ->
+        :ok
+
+      unknown ->
+        {:error, field: :process_key, message: Enum.map_join(unknown, "; ", & &1.message)}
+    end
   end
 end
 

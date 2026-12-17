@@ -196,12 +196,10 @@ defmodule AshBpmn.Runtime.TimerWorker do
     timer = timer_info(resources, task, job.args, scope)
 
     if Code.ensure_loaded?(resolver) and function_exported?(resolver, :escalate, 2) do
-      ctx = escalation_ctx(resources, task, scope, timer)
-
-      case invoke_escalation(resolver, task, ctx) do
-        {:ok, principals} ->
-          escalated(resources, task, principals, timer, scope, job, ctx)
-
+      with {:ok, ctx} <- escalation_ctx(resources, task, scope, timer),
+           {:ok, principals} <- invoke_escalation(resolver, task, ctx) do
+        escalated(resources, task, principals, timer, scope, job, ctx)
+      else
         {:failed, message} ->
           record_task_event(resources, task, :escalation_failed, scope, %{
             "timer_kind" => "escalate",
@@ -890,17 +888,22 @@ defmodule AshBpmn.Runtime.TimerWorker do
     instance = load_instance(resources, task, scope)
     node = instance && node_config(resources, instance, task, scope)
 
-    %{
-      tenant: scope.tenant || Map.get(task, :organization_id),
-      instance: instance,
-      subject: AshBpmn.Subject.load(instance || task, scope, (node && node["load"]) || []),
-      task: task,
-      candidates: Notices.candidates(resources, task, scope),
-      exclusions: task.excluded_principal_ids || [],
-      timer: timer,
-      actor: scope.actor,
-      assigns: %{}
-    }
+    {:ok,
+     %{
+       tenant: scope.tenant || Map.get(task, :organization_id),
+       instance: instance,
+       subject: AshBpmn.Subject.load(instance || task, scope, (node && node["load"]) || []),
+       task: task,
+       candidates: Notices.candidates(resources, task, scope),
+       exclusions: task.excluded_principal_ids || [],
+       timer: timer,
+       actor: scope.actor,
+       assigns: %{}
+     }}
+  rescue
+    # The resolver is not asked about a subject nobody could read. Recorded and retried, as an
+    # answer it could not give is.
+    e in AshBpmn.SubjectUnreadable -> {:failed, Exception.message(e)}
   end
 
   # The firing's identity (DESIGN.md §11.4). "index" is the timer's position in its node's

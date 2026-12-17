@@ -162,24 +162,31 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
         |> step_result(resources, job, instance, token, scope)
 
       true ->
-        ctx =
-          instance
-          |> build_context(token, scope, job.args["task_outcome"], node["load"])
-          |> with_decisions(resources, node, scope)
-
-        case dispatch(graph, node_id, node, ctx) do
-          {:ok, effects} ->
-            resources
-            |> step(token, scope, fn locked ->
-              apply_effects(resources, effects, %{ctx | instance: locked}, graph)
-              :advanced
-            end)
-            |> step_result(resources, job, instance, token, scope)
-
+        with {:ok, ctx} <- node_context(resources, job, instance, token, node, scope),
+             {:ok, effects} <- dispatch(graph, node_id, node, ctx) do
+          resources
+          |> step(token, scope, fn locked ->
+            apply_effects(resources, effects, %{ctx | instance: locked}, graph)
+            :advanced
+          end)
+          |> step_result(resources, job, instance, token, scope)
+        else
           failure ->
             node_failed(resources, job, instance, token, failure, scope)
         end
     end
+  end
+
+  # What the node is dispatched with. A read that fails here is the node's failure, like one in
+  # the node itself: left to propagate, it would leave the claim held until it lapses, and after
+  # the last attempt nothing would say why.
+  defp node_context(resources, job, instance, token, node, scope) do
+    {:ok,
+     instance
+     |> build_context(token, scope, job.args["task_outcome"], node["load"])
+     |> with_decisions(resources, node, scope)}
+  rescue
+    e -> {:raised, e, __STACKTRACE__}
   end
 
   # The node's own work. Dispatch is the interpreter deciding what to do -- the host action a
@@ -551,17 +558,22 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   end
 
   defp fire_join(resources, graph, instance, join_node_id, arrived_token_ids, scope) do
+    {routing, conflicts} =
+      AshBpmn.Runtime.JoinRouting.merge(resources, graph, instance, arrived_token_ids, scope)
+
+    data = %{"join" => "fired", "arrived_token_ids" => arrived_token_ids}
+
     resources.process_event.create!(
       %{
         instance_id: instance.id,
         node_id: join_node_id,
         kind: :node_completed,
-        data: %{"join" => "fired", "arrived_token_ids" => arrived_token_ids}
+        data: if(conflicts == %{}, do: data, else: Map.put(data, "routing_conflicts", conflicts))
       },
       Scope.engine(scope)
     )
 
-    advance_from_join(resources, graph, instance, join_node_id, scope)
+    advance_from_join(resources, graph, instance, join_node_id, routing, scope)
   end
 
   # The token past the join is minted `:active` and given an advance job of its own, in the
@@ -572,7 +584,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   # branch's problem -- whose token the join had already killed, so a retry of this job could
   # only skip. As its own job, the node past the join retries and gives up exactly as every
   # other node does.
-  defp advance_from_join(resources, graph, instance, join_node_id, scope) do
+  defp advance_from_join(resources, graph, instance, join_node_id, routing, scope) do
     outgoing =
       graph["flows"]
       |> Map.values()
@@ -587,7 +599,8 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
             %{
               instance_id: instance.id,
               node_id: next_node_id,
-              status: :active
+              status: :active,
+              routing: routing
             },
             Scope.engine(scope)
           )
