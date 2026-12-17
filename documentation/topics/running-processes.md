@@ -195,6 +195,45 @@ multi-instance activity, names no parent, so a difference with its value is null
 when only one branch changed it. The key of a multi-instance activity's element
 (`routing.<as>`) ends at the join.
 
+## Multi-instance activities
+
+A service, send or business rule task, a user task and a call activity can each
+run once per element of a list, all at the same time:
+
+```xml
+<bpmn2:multiInstanceLoopCharacteristics isSequential="false">
+  <ash:collection from="subject.property_ids" as="property_id"/>
+</bpmn2:multiInstanceLoopCharacteristics>
+```
+
+Every element gets its own token, with the element in `routing.<as>`, and its own
+call, task or child process. What follows the activity runs once, after the last
+element is done. Until then each element that ends consumes its token and records
+a `:branch_completed` event with `"instances_remaining"`; the last one records
+`:node_completed` with `"multi_instance" => "joined"`, and one token goes on
+without the element in its routing. Two elements that end at the same moment are
+counted one after the other.
+
+An element is done when its work is, when its task is completed or expires, and
+when its child process ends. One that failed is not: the instance is `:failed`,
+the other elements may still finish, and `AshBpmn.retry_instance/2` runs the
+failed one again before the activity is over.
+
+After a multi-instance **user task**, `task.outcome` is the outcome every element
+shares, and null when they differ, both on the task's own flows and at the next
+gateway. Who answered last makes no difference. A task that expired counts as
+`expired`, on the task's own flows and at a gateway after it, as for a single
+task. Give the flow or gateway a default for the case where people
+disagree. When nothing matches, the last completion is refused if all the
+elements agree, as for a single task; if they differ, or the last one expired,
+the instance fails at the task with the reason `"no_flow_selected"`.
+
+A child process started for an element has the parent's subject. It is not told
+which element it was started for.
+
+Boundary events on a multi-instance activity are refused (see
+[what it refuses](what-it-refuses.md)).
+
 ## Terminating an instance
 
 An ordinary end event ends *its own branch*. Under a fork, the instance is only

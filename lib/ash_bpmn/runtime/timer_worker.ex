@@ -29,6 +29,7 @@ defmodule AshBpmn.Runtime.TimerWorker do
   alias AshBpmn.FlightView
   alias AshBpmn.Runtime.DomainResolver
   alias AshBpmn.Runtime.GiveUp
+  alias AshBpmn.Runtime.MultiInstance
   alias AshBpmn.Runtime.Notices
   alias AshBpmn.Runtime.Routing
   alias AshBpmn.Runtime.Step
@@ -589,93 +590,124 @@ defmodule AshBpmn.Runtime.TimerWorker do
 
             graph = definition.graph
 
-            # Expiry evaluates its conditions like any other transition out of the node.
-            #
-            # It used to take the first outgoing flow, on the reasoning that a timeout has no
-            # outcome to route on. That was wrong twice over: `force_complete` writes
-            # `outcome: :expired` onto the task, so `task.outcome = "expired"` is exactly the
-            # condition a modeller writes for this; and taking "the first flow" out of a node
-            # with two of them is the engine choosing a branch the diagram did not.
-            #
-            # `fallback: :single_unconditioned` is the same fallback the completion path uses,
-            # so a task with one plain outgoing flow still expires down it without needing a
-            # condition written for a case with only one answer.
-            expr_ctx = %{
-              "task" => %{"outcome" => "expired"},
-              "subject" =>
-                AshBpmn.Feel.to_feel_value(
-                  AshBpmn.Subject.load(
-                    instance,
-                    scope,
-                    get_in(graph, ["nodes", task.node_id, "load"]) || []
-                  )
-                ),
-              "routing" => AshBpmn.Feel.to_feel_value(token.routing || %{})
-            }
+            case MultiInstance.finished(resources, graph, token, scope) do
+              {:waiting, remaining} ->
+                consume!(resources, instance, token, scope)
+                MultiInstance.wait_for_rest(resources, token, remaining, scope)
 
-            case Routing.choose(graph, task.node_id, expr_ctx, fallback: :single_unconditioned) do
-              # An expression that cannot answer is not survivable by guessing: raising sends
-              # the job back to Oban, which is the same treatment the completion path gives it.
-              # A gateway that silently picks a branch because a condition errored is the bug
-              # `Routing` was extracted to end, and it would be no less a bug for happening on
-              # a timeout.
-              {:error, reason} ->
-                raise "routing from #{task.node_id} on expiry failed: #{reason}"
-
-              # A completion refuses here: the person who asked is told, and the task stays
-              # open. Nobody asked for an expiry, and the task is over, so the instance fails at
-              # the task, as it does at any other node the diagram gives no way out of.
-              {:ok, %{flow: nil, nulls: nulls}} ->
-                GiveUp.write!(
-                  resources,
-                  instance,
-                  token,
-                  "no outgoing flow selected from #{task.node_id} after the task expired" <>
-                    Routing.null_summary(nulls),
-                  scope,
-                  %{"reason" => "no_flow_selected"}
-                )
-
-              {:ok, %{flow: flow}} ->
-                next_node_id = flow["to"]
-
-                # Consume the executing token and create a new one
-                consumed = resources.token.consume!(token, Scope.engine(scope))
-                FlightView.token_moved(instance, consumed)
-
-                new_token =
-                  resources.token.create!(
-                    %{
-                      instance_id: instance.id,
-                      node_id: next_node_id,
-                      status: :active,
-                      parent_token_id: token.id,
-                      # As past a completed task: a value promoted before the task is read
-                      # after it, however the task ended.
-                      routing: token.routing || %{}
-                    },
-                    Scope.engine(scope)
-                  )
-
-                FlightView.token_moved(instance, new_token)
-
-                # Enqueue advance for the new token
-                AshBpmn.Runtime.Oban.insert(
-                  AshBpmn.Runtime.AdvanceWorker,
-                  Scope.to_job_args(scope, %{
-                    "instance_id" => instance.id,
-                    "token_id" => new_token.id,
-                    "node_id" => next_node_id,
-                    # What the next node reads as `task.outcome`, as past a completed task.
-                    "task_outcome" => "expired"
-                  })
-                )
+              arrival ->
+                leave_expired(resources, graph, instance, token, task, arrival, scope)
             end
           end
       end
     end
 
     {:ok, :expired}
+  end
+
+  # Expiry evaluates its conditions like any other transition out of the node.
+  #
+  # It used to take the first outgoing flow, on the reasoning that a timeout has no
+  # outcome to route on. That was wrong twice over: `force_complete` writes
+  # `outcome: :expired` onto the task, so `task.outcome = "expired"` is exactly the
+  # condition a modeller writes for this; and taking "the first flow" out of a node
+  # with two of them is the engine choosing a branch the diagram did not.
+  #
+  # `fallback: :single_unconditioned` is the same fallback the completion path uses,
+  # so a task with one plain outgoing flow still expires down it without needing a
+  # condition written for a case with only one answer.
+  #
+  # The last element of a multi-instance task to end goes on with what all of them came to,
+  # whether it was this expiry or a person that ended it.
+  defp leave_expired(resources, graph, instance, token, task, arrival, scope) do
+    decided =
+      if arrival == :last,
+        do: MultiInstance.outcomes(resources, token, scope),
+        else: %{own: "expired", all: ["expired"]}
+
+    expr_ctx = %{
+      "task" => %{"outcome" => decided.own},
+      "subject" =>
+        AshBpmn.Feel.to_feel_value(
+          AshBpmn.Subject.load(
+            instance,
+            scope,
+            get_in(graph, ["nodes", task.node_id, "load"]) || []
+          )
+        ),
+      "routing" => AshBpmn.Feel.to_feel_value(token.routing || %{})
+    }
+
+    case Routing.choose(graph, task.node_id, expr_ctx, fallback: :single_unconditioned) do
+      # An expression that cannot answer is not survivable by guessing: raising sends the job
+      # back to Oban, which is the same treatment the completion path gives it. A gateway that
+      # silently picks a branch because a condition errored is the bug `Routing` was extracted
+      # to end, and it would be no less a bug for happening on a timeout.
+      {:error, reason} ->
+        raise "routing from #{task.node_id} on expiry failed: #{reason}"
+
+      # A completion refuses here: the person who asked is told, and the task stays open.
+      # Nobody asked for an expiry, and the task is over, so the instance fails at the task, as
+      # it does at any other node the diagram gives no way out of.
+      {:ok, %{flow: nil, nulls: nulls}} ->
+        GiveUp.write!(
+          resources,
+          instance,
+          token,
+          "no outgoing flow selected from #{task.node_id} after the task expired" <>
+            Routing.null_summary(nulls) <> differing(decided.all),
+          scope,
+          %{"reason" => "no_flow_selected"}
+        )
+
+      {:ok, %{flow: flow}} when arrival == :last ->
+        consume!(resources, instance, token, scope)
+
+        MultiInstance.carry_on(resources, graph, instance, token, [flow["to"]], scope, %{
+          "task_outcome" => decided.onward
+        })
+
+      {:ok, %{flow: flow}} ->
+        consume!(resources, instance, token, scope)
+        follow(resources, instance, token, flow["to"], scope)
+    end
+  end
+
+  defp differing([_one]), do: ""
+  defp differing(outcomes), do: "; its elements ended differently: #{Enum.join(outcomes, ", ")}"
+
+  defp consume!(resources, instance, token, scope) do
+    consumed = resources.token.consume!(token, Scope.engine(scope))
+    FlightView.token_moved(instance, consumed)
+  end
+
+  defp follow(resources, instance, token, node_id, scope) do
+    new_token =
+      resources.token.create!(
+        %{
+          instance_id: instance.id,
+          node_id: node_id,
+          status: :active,
+          parent_token_id: token.id,
+          # As past a completed task: a value promoted before the task is read after it,
+          # however the task ended.
+          routing: token.routing || %{}
+        },
+        Scope.engine(scope)
+      )
+
+    FlightView.token_moved(instance, new_token)
+
+    AshBpmn.Runtime.Oban.insert(
+      AshBpmn.Runtime.AdvanceWorker,
+      Scope.to_job_args(scope, %{
+        "instance_id" => instance.id,
+        "token_id" => new_token.id,
+        "node_id" => node_id,
+        # What the next node reads as `task.outcome`, as past a completed task.
+        "task_outcome" => "expired"
+      })
+    )
   end
 
   # ── escalation, the engine's half ─────────────────────────────────────────

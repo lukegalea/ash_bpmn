@@ -21,7 +21,9 @@ defmodule AshBpmn do
     AdvanceWorker,
     CallTree,
     DomainResolver,
+    GiveUp,
     LiveTokens,
+    MultiInstance,
     Oban,
     Recurrence,
     Reenqueue,
@@ -1400,60 +1402,113 @@ defmodule AshBpmn do
 
       graph = definition.graph
 
-      # Routing after a human task. The subject is loaded rather than left nil so a
-      # post-approval gateway can route on the record as well as on the outcome --
-      # `subject.amount > 50000 and task.outcome = "approved"` is the shape every approval
-      # chain reaches for eventually.
-      expr_ctx = %{
-        "task" => %{"outcome" => to_string(outcome)},
-        # The task's own node declares what its outgoing conditions need loaded, exactly as
-        # it would for any other transition. Routing after a human task used to read a
-        # starved subject here while the same node's entry read a loaded one.
-        "subject" =>
-          AshBpmn.Feel.to_feel_value(
-            AshBpmn.Subject.load(
-              instance,
-              scope,
-              get_in(graph, ["nodes", task.node_id, "load"]) || []
-            )
-          ),
-        "routing" => AshBpmn.Feel.to_feel_value(token.routing || %{})
-      }
+      case MultiInstance.finished(resources, graph, token, scope) do
+        :single ->
+          case flow_after_task(resources, instance, token, graph, task, to_string(outcome), scope) do
+            {:ok, flow} -> follow_flow(resources, instance, token, graph, flow, outcome, scope)
+            {:none, message} -> raise message
+            :no_outgoing -> :ok
+          end
 
-      # Through `AshBpmn.Runtime.Routing`, the same router the interpreter's gateways use.
-      # This path had its own evaluator, and it was wrong in three ways that only showed up in
-      # production shapes: `_ -> false` collapsed FEEL null *and* engine errors into "branch
-      # not taken", so a condition that could not answer silently picked a branch and no
-      # `:condition_null` was ever recorded after a human task; the declared `default=` was
-      # looked up against flows read straight out of `Map.values(graph["flows"])`, which carry
-      # no `"id"`, so it never matched anything; and the last resort was `List.first(flows)`,
-      # which is the engine choosing a branch the diagram did not.
-      case Routing.choose(graph, task.node_id, expr_ctx, fallback: :single_unconditioned) do
-        {:error, reason} ->
-          # Not survivable by guessing: an expression that failed to evaluate is not a `false`.
-          raise "routing from #{task.node_id} after task completion failed: #{reason}"
+        {:waiting, remaining} ->
+          consume_token!(resources, instance, token, scope)
+          MultiInstance.wait_for_rest(resources, token, remaining, scope)
 
-        {:ok, %{flow: nil, nulls: nulls, outgoing: []}} ->
-          # A task with no outgoing flow is a modelling shape the compiler allows on an end
-          # path; nothing to advance to, and nothing wrong.
-          _ = nulls
-          :ok
-
-        {:ok, %{flow: nil, nulls: nulls}} ->
-          record_null_conditions(resources, task, nulls, scope)
-
-          raise "no outgoing flow selected from #{task.node_id} after task completion" <>
-                  Routing.null_summary(nulls)
-
-        {:ok, %{flow: target_flow, nulls: nulls}} ->
-          record_null_conditions(resources, task, nulls, scope)
-          follow_flow(resources, instance, token, graph, target_flow, outcome, scope)
+        :last ->
+          join_tasks(resources, instance, token, graph, task, scope)
       end
     else
       # Either the task is not part of a process instance -- standalone approvals use the same
       # task table -- or someone else already woke this token. Both are ordinary, and neither
       # is this caller's to fix.
       _ -> :ok
+    end
+  end
+
+  # The last element of a multi-instance task: one token goes on, with what all of them decided.
+  #
+  # With no flow for that, a completion is refused, as it is for a single task -- unless the
+  # elements ended differently. Refusing then would let nobody finish the last task except by
+  # agreeing with the others, so the decision stands and the instance fails at the task.
+  defp join_tasks(resources, instance, token, graph, task, scope) do
+    decided = MultiInstance.outcomes(resources, token, scope)
+
+    case flow_after_task(resources, instance, token, graph, task, decided.own, scope) do
+      {:ok, flow} ->
+        consume_token!(resources, instance, token, scope)
+
+        MultiInstance.carry_on(resources, graph, instance, token, [flow["to"]], scope, %{
+          "task_outcome" => decided.onward
+        })
+
+      {:none, message} when length(decided.all) == 1 ->
+        raise message
+
+      {:none, message} ->
+        GiveUp.write!(
+          resources,
+          instance,
+          token,
+          "#{message}; its elements ended differently: #{Enum.join(decided.all, ", ")}",
+          scope,
+          %{"reason" => "no_flow_selected"}
+        )
+
+      :no_outgoing ->
+        :ok
+    end
+  end
+
+  # Routing after a human task. The subject is loaded rather than left nil so a
+  # post-approval gateway can route on the record as well as on the outcome --
+  # `subject.amount > 50000 and task.outcome = "approved"` is the shape every approval
+  # chain reaches for eventually.
+  #
+  # Through `AshBpmn.Runtime.Routing`, the same router the interpreter's gateways use.
+  # This path had its own evaluator, and it was wrong in three ways that only showed up in
+  # production shapes: `_ -> false` collapsed FEEL null *and* engine errors into "branch
+  # not taken", so a condition that could not answer silently picked a branch and no
+  # `:condition_null` was ever recorded after a human task; the declared `default=` was
+  # looked up against flows read straight out of `Map.values(graph["flows"])`, which carry
+  # no `"id"`, so it never matched anything; and the last resort was `List.first(flows)`,
+  # which is the engine choosing a branch the diagram did not.
+  defp flow_after_task(resources, instance, token, graph, task, outcome, scope) do
+    expr_ctx = %{
+      "task" => %{"outcome" => outcome},
+      # The task's own node declares what its outgoing conditions need loaded, exactly as
+      # it would for any other transition. Routing after a human task used to read a
+      # starved subject here while the same node's entry read a loaded one.
+      "subject" =>
+        AshBpmn.Feel.to_feel_value(
+          AshBpmn.Subject.load(
+            instance,
+            scope,
+            get_in(graph, ["nodes", task.node_id, "load"]) || []
+          )
+        ),
+      "routing" => AshBpmn.Feel.to_feel_value(token.routing || %{})
+    }
+
+    case Routing.choose(graph, task.node_id, expr_ctx, fallback: :single_unconditioned) do
+      {:error, reason} ->
+        # Not survivable by guessing: an expression that failed to evaluate is not a `false`.
+        raise "routing from #{task.node_id} after task completion failed: #{reason}"
+
+      {:ok, %{flow: nil, outgoing: []}} ->
+        # A task with no outgoing flow is a modelling shape the compiler allows on an end
+        # path; nothing to advance to, and nothing wrong.
+        :no_outgoing
+
+      {:ok, %{flow: nil, nulls: nulls}} ->
+        record_null_conditions(resources, task, nulls, scope)
+
+        {:none,
+         "no outgoing flow selected from #{task.node_id} after task completion" <>
+           Routing.null_summary(nulls)}
+
+      {:ok, %{flow: flow, nulls: nulls}} ->
+        record_null_conditions(resources, task, nulls, scope)
+        {:ok, flow}
     end
   end
 
@@ -1485,8 +1540,7 @@ defmodule AshBpmn do
     next_node_id = flow["to"]
 
     if graph["nodes"][next_node_id] do
-      consumed = consume_token!(resources, token, scope)
-      FlightView.token_moved(instance, consumed)
+      consume_token!(resources, instance, token, scope)
 
       new_token =
         resources.token.create!(
@@ -1531,7 +1585,8 @@ defmodule AshBpmn do
   # the update, and a `{1, _} = ` match that raised a bare `MatchError` when the row was not in
   # the state it assumed. The timer worker's expiry path already used the action, so the two
   # completion paths disagreed about whether consuming a token was an auditable event.
-  defp consume_token!(resources, token, scope) do
-    resources.token.consume!(token, Scope.engine(scope))
+  defp consume_token!(resources, instance, token, scope) do
+    consumed = resources.token.consume!(token, Scope.engine(scope))
+    FlightView.token_moved(instance, consumed)
   end
 end

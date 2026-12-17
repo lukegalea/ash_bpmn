@@ -100,7 +100,7 @@ defmodule AshBpmn.Runtime.Interpreter do
 
       node["multi_instance"] ->
         with {:ok, effects} <- dispatch_node(graph, node_id, node, type, ctx) do
-          {:ok, join_instead_of_following(effects, node, ctx)}
+          {:ok, join_instead_of_following(effects)}
         end
 
       true ->
@@ -114,30 +114,23 @@ defmodule AshBpmn.Runtime.Interpreter do
   # So the tokens and jobs `follow_flows/3` produced are replaced by one join effect naming
   # where they were going. The alternative -- letting each instance follow the flow and
   # deduplicating afterwards -- would run whatever comes next N times before anything noticed.
-  defp join_instead_of_following(effects, node, ctx) do
-    targets =
-      effects
-      |> Keyword.get_values(:tokens)
-      |> List.flatten()
-      |> Enum.map(& &1.node_id)
+  #
+  # An activity that waits is not over, so it has nothing to join yet: whatever wakes it asks
+  # (`AshBpmn.Runtime.MultiInstance`). The only jobs it can have here are its timer boundaries',
+  # which the compiler refuses on a multi-instance activity. A definition published before it
+  # did never armed them, and arming them now would interrupt one element and not the others.
+  defp join_instead_of_following(effects) do
+    {following, effects} = Keyword.split(effects, [:tokens, :jobs])
 
-    # Appended, not `Keyword.put`, which prepends -- and order is the whole of it. The join
-    # asks whether any siblings are still live, and the answer is only meaningful once this
-    # token has been consumed by the `consume_token` effect earlier in the list. Put first, it
-    # counts itself and no fan-out ever joins.
-    (effects
-     |> Keyword.delete(:tokens)
-     |> Keyword.delete(:jobs)) ++
-      [
-        multi_instance_join: %{
-          fork_id: ctx[:token] && ctx[:token].fork_id,
-          node_id: ctx[:token] && ctx[:token].node_id,
-          # Carried on the effect rather than read back off the context, because the worker
-          # has no other way to know which routing key was the element's.
-          as: get_in(node, ["multi_instance", "as"]),
-          targets: targets
-        }
-      ]
+    if effects[:consume_token] do
+      targets =
+        following |> Keyword.get_values(:tokens) |> List.flatten() |> Enum.map(& &1.node_id)
+
+      # Last: whether this was the last element is asked once its own token is consumed.
+      effects ++ [multi_instance_join: targets]
+    else
+      effects
+    end
   end
 
   defp dispatch_node(graph, node_id, node, type, ctx) do

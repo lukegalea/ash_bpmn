@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 Luke Galea
+SPDX-License-Identifier: MIT
+
+A child process that waits for a person, and ends in an error when they say no.
+-->
+<bpmn2:definitions xmlns:bpmn2="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xmlns:ash="https://github.com/lukegalea/ash_bpmn/ns"
+                   id="Definitions_child_review"
+                   targetNamespace="https://github.com/lukegalea/ash_bpmn/ns">
+
+  <bpmn2:error id="Error_Declined" name="Declined" errorCode="DECLINED"/>
+
+  <bpmn2:process id="Process_child_review" name="Child review" isExecutable="true">
+    <bpmn2:startEvent id="Start_1"><bpmn2:outgoing>Flow_1</bpmn2:outgoing></bpmn2:startEvent>
+
+    <bpmn2:userTask id="Review" name="Review">
+      <bpmn2:extensionElements>
+        <ash:taskConfig>
+          <ash:candidates><ash:candidate kind="role" of="approver"/></ash:candidates>
+          <ash:outcomes>
+            <ash:outcome name="approved"/>
+            <ash:outcome name="rejected"/>
+          </ash:outcomes>
+        </ash:taskConfig>
+      </bpmn2:extensionElements>
+      <bpmn2:incoming>Flow_1</bpmn2:incoming>
+      <bpmn2:outgoing>Flow_2</bpmn2:outgoing>
+    </bpmn2:userTask>
+
+    <bpmn2:exclusiveGateway id="Accepted" name="Accepted?" default="Flow_No">
+      <bpmn2:incoming>Flow_2</bpmn2:incoming>
+      <bpmn2:outgoing>Flow_Yes</bpmn2:outgoing>
+      <bpmn2:outgoing>Flow_No</bpmn2:outgoing>
+    </bpmn2:exclusiveGateway>
+
+    <bpmn2:endEvent id="End_ok"><bpmn2:incoming>Flow_Yes</bpmn2:incoming></bpmn2:endEvent>
+    <bpmn2:endEvent id="End_declined" name="Declined">
+      <bpmn2:incoming>Flow_No</bpmn2:incoming>
+      <bpmn2:errorEventDefinition id="ErrDef_1" errorRef="Error_Declined"/>
+    </bpmn2:endEvent>
+
+    <bpmn2:sequenceFlow id="Flow_1" sourceRef="Start_1" targetRef="Review"/>
+    <bpmn2:sequenceFlow id="Flow_2" sourceRef="Review" targetRef="Accepted"/>
+    <bpmn2:sequenceFlow id="Flow_Yes" sourceRef="Accepted" targetRef="End_ok">
+      <bpmn2:conditionExpression xsi:type="bpmn2:tFormalExpression" language="feel">task.outcome = "approved"</bpmn2:conditionExpression>
+    </bpmn2:sequenceFlow>
+    <bpmn2:sequenceFlow id="Flow_No" sourceRef="Accepted" targetRef="End_declined"/>
+  </bpmn2:process>
+</bpmn2:definitions>
