@@ -236,10 +236,10 @@ recorded on the task row:
   an `:expired` notice when a notifier is configured.
 
   The task's own outgoing flows read `task.outcome = "expired"`, so route an
-  expiry there. A gateway placed after the task does not read it today: at that
-  gateway `task.outcome` is null, so `= "expired"` is not true, while
-  `!= "approved"` and `= null` are. With no flow that matches and no default, the
-  gateway fails as it would for any other value.
+  expiry there. A gateway placed after the task reads the same, as it reads a
+  person's answer: `= "expired"` and `!= "approved"` are true there, and `= null`
+  is not. With no flow that matches and no default, the gateway fails as it would
+  for any other value.
 
   A task whose own flows have none for the expiry, and no default, fails the
   instance at the task: the token is dead, the instance `:failed`, and an

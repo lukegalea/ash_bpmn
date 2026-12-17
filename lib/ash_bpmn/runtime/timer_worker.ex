@@ -665,7 +665,9 @@ defmodule AshBpmn.Runtime.TimerWorker do
                   Scope.to_job_args(scope, %{
                     "instance_id" => instance.id,
                     "token_id" => new_token.id,
-                    "node_id" => next_node_id
+                    "node_id" => next_node_id,
+                    # What the next node reads as `task.outcome`, as past a completed task.
+                    "task_outcome" => "expired"
                   })
                 )
             end
