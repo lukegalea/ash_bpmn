@@ -276,6 +276,12 @@ against Postgres 16. Changes to the LiveViews or the designer hook should be
 checked in the `dev/` app — the test suite exercises the LiveView contracts, but
 only a browser exercises bpmn-js — and the affected screenshots regenerated.
 
+Run `bin/install-hooks` once per clone. Git then runs `.githooks/pre-push` before every push: it
+runs `scripts/pre-ci --only push`, the static checks CI runs (compile with warnings as errors in
+test and dev, format, Credo, unused dependencies and the Iron Laws judge), inside the project's
+devenv shell when devenv is installed. CI runs each static job from the same script, so the hook and
+CI check the same list.
+
 Agents: read [AGENTS.md](AGENTS.md) before you change this repository. It links the agent constitution (`AGENT_PRINCIPLES.md`).
 
 ## License
