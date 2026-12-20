@@ -243,3 +243,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: fsfe/reuse-action@v6
+
+  # One issue while this workflow is red on the default branch or a tag; the
+  # next green run closes it. Jobs skipped because the route deduped the tree
+  # count as green. Not a required check.
+  main-red:
+    name: main red issue
+    needs: [route, test, compile-test, compile-dev, iron-laws, format, credo, dialyzer, docs, unused-deps, audit, hex-audit, reuse]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - uses: lukegalea/ci-kit/main-red-issue@v1
+        with:
+          failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
