@@ -67,4 +67,8 @@ config :ash, disable_async?: true
 # instead of enqueueing. See AshBpmn.Runtime.Oban.
 config :ash_bpmn, oban_testing: :inline
 
+# A test changes an :ash_bpmn setting for its own process tree with
+# `ScopedEnv.Test.put_env/3`, not `Application.put_env/3`, and can then run async.
+config :scoped_env, process_overrides?: true
+
 config :logger, level: :warning

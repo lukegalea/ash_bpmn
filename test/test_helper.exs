@@ -9,6 +9,9 @@
 AshBpmn.Test.Invoker.clear_calls()
 AshBpmn.Test.CallablesRecorder.clear()
 
+# The per-test configuration overrides (`ScopedEnv.Test.put_env/3`), owned by this process.
+ScopedEnv.Test.start!()
+
 # Storage up the test database (creates it if missing).
 AshBpmn.TestRepo.__adapter__().storage_up(AshBpmn.TestRepo.config())
 

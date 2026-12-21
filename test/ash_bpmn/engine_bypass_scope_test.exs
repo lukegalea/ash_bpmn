@@ -48,7 +48,7 @@ defmodule AshBpmn.EngineBypassScopeTest do
   know to pass `policies?: false`; forgetting was silent.
   """
 
-  use AshBpmn.DataCase, async: false
+  use AshBpmn.DataCase, async: true
 
   alias AshBpmn.Checks.AshBpmnInteraction
   alias AshBpmn.NarrowedTest.Subscription
@@ -57,16 +57,9 @@ defmodule AshBpmn.EngineBypassScopeTest do
   @tenant Ecto.UUID.generate()
 
   setup do
-    previous_source = Application.get_env(:ash_bpmn, :event_source)
-    Application.put_env(:ash_bpmn, :event_source, TriggerTest.EventSource)
-    TriggerTest.EventSource.reset!()
-
-    on_exit(fn ->
-      if previous_source,
-        do: Application.put_env(:ash_bpmn, :event_source, previous_source),
-        else: Application.delete_env(:ash_bpmn, :event_source)
-    end)
-
+    # Publishing needs an event source configured; these tests read no events, so the
+    # shared log is left alone.
+    ScopedEnv.Test.put_env(:ash_bpmn, :event_source, TriggerTest.EventSource)
     :ok
   end
 

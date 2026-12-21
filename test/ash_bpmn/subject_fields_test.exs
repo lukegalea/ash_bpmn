@@ -9,6 +9,8 @@ defmodule AshBpmn.SubjectFieldsTest do
   subscription names. A field only some of them lack is published.
   """
 
+  # async: false: a test refutes a warning on captured :stderr, which is node-global, so
+  # another test printing the same warning would fail it.
   use AshBpmn.DataCase, async: false
 
   import ExUnit.CaptureIO

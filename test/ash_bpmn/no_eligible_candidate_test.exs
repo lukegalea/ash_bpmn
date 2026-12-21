@@ -12,6 +12,8 @@ defmodule AshBpmn.NoEligibleCandidateTest do
   change, which the first test holds.
   """
 
+  # async: false: it clears the stored timer jobs (`AshBpmn.Runtime.Oban.TestJobs`), one ETS
+  # table for the whole VM.
   use AshBpmn.DataCase, async: false
 
   require Ash.Query

@@ -95,7 +95,7 @@ defmodule AshBpmn.Compiler.Verify do
   defp people_timer_errors(_id, _timer, _index, _notifier), do: []
 
   defp escalate_errors(id, index, notifier) do
-    resolver = Application.get_env(:ash_bpmn, :assignment_resolver)
+    resolver = ScopedEnv.get_env(:ash_bpmn, :assignment_resolver)
 
     missing =
       [
@@ -195,7 +195,7 @@ defmodule AshBpmn.Compiler.Verify do
   # action that does not exist. An invoker without the export is simply not asked --
   # invoking the action is still the only contract it owes the engine.
   defp verify_service_task_actions(nodes) do
-    invoker = Application.get_env(:ash_bpmn, :action_invoker)
+    invoker = ScopedEnv.get_env(:ash_bpmn, :action_invoker)
 
     if invoker && function_exported?(invoker, :exists?, 1) do
       nodes

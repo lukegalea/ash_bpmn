@@ -5,7 +5,7 @@ defmodule AshBpmn.Config do
   @moduledoc """
   Runtime configuration for the ash_bpmn library.
 
-  Reads from `Application.get_env(:ash_bpmn, ...)`.  Required settings raise
+  Reads from `ScopedEnv.get_env(:ash_bpmn, ...)`.  Required settings raise
   an instructive error when accessed but unset; optional settings return
   documented defaults.
   """
@@ -13,7 +13,7 @@ defmodule AshBpmn.Config do
   @doc "Returns the configured `AshBpmn.AssignmentResolver` module.  Raises if unset."
   @spec assignment_resolver!() :: module()
   def assignment_resolver! do
-    case Application.get_env(:ash_bpmn, :assignment_resolver) do
+    case ScopedEnv.get_env(:ash_bpmn, :assignment_resolver) do
       nil ->
         raise """
         ash_bpmn: :assignment_resolver is not configured.
@@ -34,7 +34,7 @@ defmodule AshBpmn.Config do
   @doc "Returns the configured `AshBpmn.ActionInvoker` module.  Raises if unset."
   @spec action_invoker!() :: module()
   def action_invoker! do
-    case Application.get_env(:ash_bpmn, :action_invoker) do
+    case ScopedEnv.get_env(:ash_bpmn, :action_invoker) do
       nil ->
         raise """
         ash_bpmn: :action_invoker is not configured.
@@ -60,14 +60,14 @@ defmodule AshBpmn.Config do
   reason to do nothing rather than a reason to fail.
   """
   @spec event_source() :: module() | nil
-  def event_source, do: Application.get_env(:ash_bpmn, :event_source)
+  def event_source, do: ScopedEnv.get_env(:ash_bpmn, :event_source)
 
   @doc """
   Returns the configured `AshBpmn.EventSource` module.  Raises if unset.
   """
   @spec event_source!() :: module()
   def event_source! do
-    case Application.get_env(:ash_bpmn, :event_source) do
+    case ScopedEnv.get_env(:ash_bpmn, :event_source) do
       nil ->
         raise """
         ash_bpmn: :event_source is not configured.
@@ -126,11 +126,11 @@ defmodule AshBpmn.Config do
   timer on a definition published before that check writes `:notice_undelivered`.
   """
   @spec task_notifier() :: module() | nil
-  def task_notifier, do: Application.get_env(:ash_bpmn, :task_notifier)
+  def task_notifier, do: ScopedEnv.get_env(:ash_bpmn, :task_notifier)
 
   @doc "The configured decision resolver, or nil. Use when absence is a legitimate state."
   @spec decision_resolver() :: module() | nil
-  def decision_resolver, do: Application.get_env(:ash_bpmn, :decision_resolver)
+  def decision_resolver, do: ScopedEnv.get_env(:ash_bpmn, :decision_resolver)
 
   @doc """
   The configured `AshBpmn.DefinitionLoader`.
@@ -217,7 +217,7 @@ defmodule AshBpmn.Config do
   """
   @spec engine_actor() :: term() | nil
   def engine_actor do
-    case Application.get_env(:ash_bpmn, :engine_actor) do
+    case ScopedEnv.get_env(:ash_bpmn, :engine_actor) do
       nil -> nil
       {m, f, a} -> apply(m, f, a)
       actor -> actor
@@ -232,7 +232,7 @@ defmodule AshBpmn.Config do
   """
   @spec oban_testing() :: nil | :inline
   def oban_testing do
-    Application.get_env(:ash_bpmn, :oban_testing)
+    ScopedEnv.get_env(:ash_bpmn, :oban_testing)
   end
 
   @doc """
@@ -252,7 +252,7 @@ defmodule AshBpmn.Config do
   """
   @spec pubsub_server() :: module() | nil
   def pubsub_server do
-    Application.get_env(:ash_bpmn, :pubsub_server)
+    ScopedEnv.get_env(:ash_bpmn, :pubsub_server)
   end
 
   @doc """
@@ -265,7 +265,7 @@ defmodule AshBpmn.Config do
       config :ash_bpmn, host_lock: {MyApp.Audit, :lock!, []}
   """
   @spec host_lock() :: {module(), atom(), [term()]} | nil
-  def host_lock, do: Application.get_env(:ash_bpmn, :host_lock)
+  def host_lock, do: ScopedEnv.get_env(:ash_bpmn, :host_lock)
 
   # ── Triggers extension ────────────────────────────────────────────────────
 
@@ -355,7 +355,7 @@ defmodule AshBpmn.Config do
   # telling apart. The pattern that looks lazier is the correct one, and this is it with a
   # name.
   defp get(key, default) do
-    case Application.get_env(:ash_bpmn, key) do
+    case ScopedEnv.get_env(:ash_bpmn, key) do
       nil -> default
       value -> value
     end

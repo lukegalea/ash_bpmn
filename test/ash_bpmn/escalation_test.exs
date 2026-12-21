@@ -15,6 +15,8 @@ defmodule AshBpmn.EscalationTest do
   distinguishable.
   """
 
+  # async: false: it clears and fires the stored timer jobs (`AshBpmn.Runtime.Oban.TestJobs`),
+  # one ETS table for the whole VM.
   use AshBpmn.DataCase, async: false
 
   require Ash.Query

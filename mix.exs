@@ -81,6 +81,10 @@ defmodule AshBpmn.MixProject do
       {:oban, "~> 2.0"},
       {:jason, "~> 1.2"},
       {:phoenix_live_view, "~> 1.0"},
+      # Every configuration read goes through `ScopedEnv.get_env/3`, which is
+      # `Application.get_env/3` unless the host's test build turns on per-test
+      # overrides. Not on Hex, so pinned to a tag.
+      {:scoped_env, github: "lukegalea/scoped_env", tag: "v0.1.0"},
       # dev/test only
       {:bandit, "~> 1.0", only: :dev},
       {:simple_sat, "~> 0.1", only: [:dev, :test]},
