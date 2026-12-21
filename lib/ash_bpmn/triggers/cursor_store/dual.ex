@@ -57,7 +57,7 @@ defmodule AshBpmn.Triggers.CursorStore.Dual do
   end
 
   defp converged do
-    Application.get_env(:ash_bpmn, :converged_cursor_store) ||
+    ScopedEnv.get_env(:ash_bpmn, :converged_cursor_store) ||
       raise """
       AshBpmn.Triggers.CursorStore.Dual is configured with no :converged_cursor_store.
 

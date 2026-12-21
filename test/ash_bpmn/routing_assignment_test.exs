@@ -11,6 +11,8 @@ defmodule AshBpmn.RoutingAssignmentTest do
   person who asked is subtracted from the candidates even when they hold that role.
   """
 
+  # async: false: it registers and resets decisions in `AshBpmn.Test.DecisionResolver`, one ETS
+  # table for the whole VM.
   use AshBpmn.DataCase, async: false
 
   require Ash.Query

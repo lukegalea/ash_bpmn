@@ -13,7 +13,7 @@ defmodule AshBpmn.BaseResourceTest do
   permitted.
   """
 
-  use AshBpmn.DataCase, async: false
+  use AshBpmn.DataCase, async: true
 
   require Ash.Query
 
@@ -97,8 +97,7 @@ defmodule AshBpmn.BaseResourceTest do
     end
 
     test "engine_actor: configuring an actor the base admits is the way out" do
-      Application.put_env(:ash_bpmn, :engine_actor, %{id: Ecto.UUID.generate()})
-      on_exit(fn -> Application.delete_env(:ash_bpmn, :engine_actor) end)
+      ScopedEnv.Test.put_env(:ash_bpmn, :engine_actor, %{id: Ecto.UUID.generate()})
 
       task =
         HumanTask.create!(

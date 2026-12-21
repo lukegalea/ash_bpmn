@@ -44,7 +44,7 @@ defmodule AshBpmn.SubscriptionSupersedeTest do
   The refusals come first.
   """
 
-  use AshBpmn.DataCase, async: false
+  use AshBpmn.DataCase, async: true
 
   require Ash.Query
 
@@ -56,16 +56,8 @@ defmodule AshBpmn.SubscriptionSupersedeTest do
   @globex Ecto.UUID.generate()
 
   setup do
-    previous_source = Application.get_env(:ash_bpmn, :event_source)
-    Application.put_env(:ash_bpmn, :event_source, TriggerTest.EventSource)
+    ScopedEnv.Test.put_env(:ash_bpmn, :event_source, TriggerTest.EventSource)
     TriggerTest.EventSource.reset!()
-
-    on_exit(fn ->
-      if previous_source,
-        do: Application.put_env(:ash_bpmn, :event_source, previous_source),
-        else: Application.delete_env(:ash_bpmn, :event_source)
-    end)
-
     :ok
   end
 

@@ -11,6 +11,8 @@ defmodule AshBpmn.NoticesTest do
   a timer that told nobody says so in the event log.
   """
 
+  # async: false: it clears, lists and fires the stored timer jobs
+  # (`AshBpmn.Runtime.Oban.TestJobs`), one ETS table for the whole VM.
   use AshBpmn.DataCase, async: false
 
   require Ash.Query

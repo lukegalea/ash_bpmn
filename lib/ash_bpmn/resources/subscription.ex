@@ -822,7 +822,7 @@ defmodule AshBpmn.Resources.Subscription.MatchAudited do
       is_nil(name) ->
         :ok
 
-      is_nil(Application.get_env(:ash_bpmn, :event_source)) ->
+      is_nil(ScopedEnv.get_env(:ash_bpmn, :event_source)) ->
         {:error,
          field: :match_resource,
          message:
@@ -840,7 +840,7 @@ defmodule AshBpmn.Resources.Subscription.MatchAudited do
   end
 
   defp audited?(module, name) do
-    source = Application.get_env(:ash_bpmn, :event_source)
+    source = ScopedEnv.get_env(:ash_bpmn, :event_source)
 
     case safe_audited?(source, module) do
       {:ok, true} ->

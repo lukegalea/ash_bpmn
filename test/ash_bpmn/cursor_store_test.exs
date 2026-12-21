@@ -6,7 +6,7 @@ defmodule AshBpmn.CursorStoreTest do
   The seam ADR 0036 converges through, and the dual phase its migration note requires.
   """
 
-  use AshBpmn.DataCase, async: false
+  use AshBpmn.DataCase, async: true
 
   alias AshBpmn.Triggers.CursorStore
 
@@ -34,24 +34,12 @@ defmodule AshBpmn.CursorStoreTest do
 
   setup do
     Stub.clear()
-    previous = Application.get_env(:ash_bpmn, :cursor_store)
-    converged = Application.get_env(:ash_bpmn, :converged_cursor_store)
-
-    on_exit(fn ->
-      # Delete when it was unset. `put_env(key, nil)` is not the same as never having set it:
-      # the key becomes present with a nil value, and every later reader that relied on a
-      # default gets nil instead. That leaked out of this file and failed eighteen tests in
-      # another one.
-      restore(:cursor_store, previous)
-      restore(:converged_cursor_store, converged)
-      Stub.clear()
-    end)
-
+    on_exit(&Stub.clear/0)
     :ok
   end
 
   test "the default is the legacy store, so a host that has not opted in is unchanged" do
-    Application.delete_env(:ash_bpmn, :cursor_store)
+    ScopedEnv.Test.delete_env(:ash_bpmn, :cursor_store)
     assert CursorStore.impl() == CursorStore.Legacy
   end
 
@@ -67,10 +55,7 @@ defmodule AshBpmn.CursorStoreTest do
           nudge_resource_field: :resource,
           nudge_tenant_field: :organization_id
         ] do
-      previous = Application.get_env(:ash_bpmn, key)
-      Application.put_env(:ash_bpmn, key, nil)
-
-      on_exit(fn -> restore(key, previous) end)
+      ScopedEnv.Test.put_env(:ash_bpmn, key, nil)
 
       assert apply(AshBpmn.Config, key, []) == default,
              "#{key} should fall back to its default when present-but-nil"
@@ -81,14 +66,14 @@ defmodule AshBpmn.CursorStoreTest do
     # Not a hypothetical: `put_env(key, nil)` leaves the key *present*, so `get_env/3`'s
     # default never fires and the caller gets `nil.read/2`. Any test restoring configuration
     # it captured before setting writes exactly that.
-    Application.put_env(:ash_bpmn, :cursor_store, nil)
+    ScopedEnv.Test.put_env(:ash_bpmn, :cursor_store, nil)
     assert CursorStore.impl() == CursorStore.Legacy
   end
 
   describe "the dual phase" do
     setup do
-      Application.put_env(:ash_bpmn, :cursor_store, CursorStore.Dual)
-      Application.put_env(:ash_bpmn, :converged_cursor_store, Stub)
+      ScopedEnv.Test.put_env(:ash_bpmn, :cursor_store, CursorStore.Dual)
+      ScopedEnv.Test.put_env(:ash_bpmn, :converged_cursor_store, Stub)
       :ok
     end
 
@@ -108,14 +93,9 @@ defmodule AshBpmn.CursorStoreTest do
       {:ok, legacy} = CursorStore.Legacy.read(nil, ctx)
       Stub.set((legacy || 0) + 1)
 
-      :telemetry.attach(
-        "divergence-test",
-        [:ash_bpmn, :cursor_store, :divergence],
-        fn _e, measures, meta, _ -> send(self(), {:divergence, measures, meta}) end,
-        nil
+      ScopedEnv.Telemetry.attach_owned([[:ash_bpmn, :cursor_store, :divergence]],
+        format: fn _e, measures, meta -> {:divergence, measures, meta} end
       )
-
-      on_exit(fn -> :telemetry.detach("divergence-test") end)
 
       CursorStore.Dual.read(nil, ctx)
 
@@ -127,14 +107,9 @@ defmodule AshBpmn.CursorStoreTest do
       {:ok, legacy} = CursorStore.Legacy.read(nil, ctx)
       Stub.set(legacy)
 
-      :telemetry.attach(
-        "no-divergence-test",
-        [:ash_bpmn, :cursor_store, :divergence],
-        fn _e, _m, _meta, _ -> send(self(), :divergence) end,
-        nil
+      ScopedEnv.Telemetry.attach_owned([[:ash_bpmn, :cursor_store, :divergence]],
+        format: fn _e, _m, _meta -> :divergence end
       )
-
-      on_exit(fn -> :telemetry.detach("no-divergence-test") end)
 
       CursorStore.Dual.read(nil, ctx)
 
@@ -161,7 +136,7 @@ defmodule AshBpmn.CursorStoreTest do
     end
 
     test "configuring the dual store with nothing to compare against is refused" do
-      Application.delete_env(:ash_bpmn, :converged_cursor_store)
+      ScopedEnv.Test.delete_env(:ash_bpmn, :converged_cursor_store)
 
       assert_raise RuntimeError, ~r/no :converged_cursor_store/, fn ->
         CursorStore.Dual.advance(nil, 1, ctx())
@@ -171,8 +146,6 @@ defmodule AshBpmn.CursorStoreTest do
 
   # The tenant domain, because the trigger kinds are optional and only it registers a Cursor.
   # A cursor store test against a domain with no cursor would be testing the nil path.
-  defp restore(key, nil), do: Application.delete_env(:ash_bpmn, key)
-  defp restore(key, value), do: Application.put_env(:ash_bpmn, key, value)
 
   defp ctx do
     {:ok, resources} = AshBpmn.Resources.for_domain(AshBpmn.TenantTest.Domain)
