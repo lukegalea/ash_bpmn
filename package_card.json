@@ -20,7 +20,7 @@
     {
       "package": "ash_judgments",
       "enables": "A service task that asks a typed question and routes on the answer.",
-      "evidence": "lib/ash_bpmn/catalogue"
+      "evidence": "lib/ash_bpmn/catalogue/ash_actions.ex"
     },
     {
       "package": "ash_events",

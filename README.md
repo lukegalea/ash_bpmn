@@ -98,7 +98,7 @@ the rest, step by step.
 | With | You get | How it arrives | Where they join |
 |---|---|---|---|
 | `ash_decisions` | Business rule tasks that evaluate a published DMN decision. | joined by the host, or by the other package | [code](lib/ash_bpmn/decision_resolver.ex) |
-| `ash_judgments` | A service task that asks a typed question and routes on the answer. | joined by the host, or by the other package | [code](lib/ash_bpmn/catalogue) |
+| `ash_judgments` | A service task that asks a typed question and routes on the answer. | joined by the host, or by the other package | [code](lib/ash_bpmn/catalogue/ash_actions.ex) |
 | `ash_events` | Processes that start from something recorded in the audit log. | joined by the host, or by the other package | [code](lib/ash_bpmn/event_source.ex) |
 | `ash_agent` | A process step that starts an agent run, waits, and routes on how it ended. | joined by the host, or by the other package | [code](lib/ash_bpmn/action_invoker.ex) |
 | `ash_agent_tools` | Coding agents that read definitions, graphs and running instances. | development and tests | [code](lib/ash_bpmn/state_export.ex) |
@@ -132,7 +132,7 @@ A worked example that CI runs: [`test/ash_bpmn/approvals_test.exs`](test/ash_bpm
 
 <!-- package-card:journeys:end -->
 
-Both screens are the demo application in [`dev/`](dev), which you can run yourself.
+Both screens are the demo application in [`dev/`](https://github.com/lukegalea/ash_bpmn/tree/main/dev), which you can run yourself.
 
 ## What it does not do
 
