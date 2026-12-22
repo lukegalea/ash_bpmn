@@ -1,0 +1,91 @@
+{
+  "status": {
+    "stage": "early",
+    "note": "0.x and git only. The engine is tested against real Postgres."
+  },
+  "spectrum": {
+    "rung": "declaration",
+    "note": "It walks a path someone drew. Every decision on the path belongs to a table, a rule or a person."
+  },
+  "links": {
+    "domain_map": "https://github.com/lukegalea/ash_enterprise/blob/main/docs/DOMAIN-MAP.md",
+    "spectrum": "https://github.com/lukegalea/ash_enterprise/blob/main/docs/manifesto/08-models-observe-declarations-decide.md#the-spectrum"
+  },
+  "works_with": [
+    {
+      "package": "ash_decisions",
+      "enables": "Business rule tasks that evaluate a published DMN decision.",
+      "evidence": "lib/ash_bpmn/decision_resolver.ex"
+    },
+    {
+      "package": "ash_judgments",
+      "enables": "A service task that asks a typed question and routes on the answer.",
+      "evidence": "lib/ash_bpmn/catalogue"
+    },
+    {
+      "package": "ash_events",
+      "enables": "Processes that start from something recorded in the audit log.",
+      "evidence": "lib/ash_bpmn/event_source.ex"
+    },
+    {
+      "package": "ash_agent",
+      "enables": "A process step that starts an agent run, waits, and routes on how it ended.",
+      "evidence": "lib/ash_bpmn/action_invoker.ex"
+    },
+    {
+      "package": "ash_agent_tools",
+      "enables": "Coding agents that read definitions, graphs and running instances.",
+      "evidence": "lib/ash_bpmn/state_export.ex"
+    }
+  ],
+  "surfaces": [
+    {
+      "name": "`AshBpmn.Changes.RequireApproval`",
+      "kind": "change: an approval on any action",
+      "evidence": "lib/ash_bpmn/changes/require_approval.ex"
+    },
+    {
+      "name": "Process designer",
+      "kind": "LiveView over bpmn-js",
+      "evidence": "lib/ash_bpmn/web/designer_live.ex"
+    },
+    {
+      "name": "Instance viewer",
+      "kind": "LiveView",
+      "evidence": "lib/ash_bpmn/web/viewer_live.ex"
+    },
+    {
+      "name": "Definition, instance, token, human task and others",
+      "kind": "resources the host instantiates",
+      "evidence": "lib/ash_bpmn/resources.ex"
+    },
+    {
+      "name": "Assignment resolver, action invoker, decision resolver",
+      "kind": "behaviours the host implements",
+      "evidence": "lib/ash_bpmn/assignment_resolver.ex"
+    },
+    {
+      "name": "`mix igniter.install ash_bpmn`",
+      "kind": "installer: formatter wiring",
+      "evidence": "lib/mix/tasks/ash_bpmn.install.ex"
+    }
+  ],
+  "figures": [
+    {
+      "path": "documentation/assets/designer-user-task.png",
+      "alt": "The designer with a user task selected: its candidates, exclusions, outcomes and timers are in the side panel"
+    },
+    {
+      "path": "documentation/assets/viewer-running.png",
+      "alt": "The viewer on a running instance: the nodes holding tokens are marked, with the tasks and events behind them"
+    }
+  ],
+  "example": "test/ash_bpmn/approvals_test.exs",
+  "limits": [
+    "It runs a subset of BPMN. An element it does not support is refused at publish time, by id, and never ignored.",
+    "It has no task inbox. Human tasks are rows on your resource, and you show them your way.",
+    "It decides nothing. A gateway reads a value; an action, a table or a person produced it.",
+    "The assignment resolver is the interface most likely to change before 1.0.",
+    "The designer carries the bpmn.io watermark, which must stay visible in your application too."
+  ]
+}

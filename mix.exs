@@ -7,9 +7,8 @@ defmodule AshBpmn.MixProject do
   @version "0.1.0"
 
   @description """
-  BPMN-designed, Ash-executed business processes: an embedded bpmn-js designer, a
-  compiler from BPMN XML to an immutable graph snapshot, and a durable token
-  interpreter over Postgres and Oban.
+  Approvals and business processes for Ash: draw the process in BPMN, publish it as an
+  immutable version, and let a durable engine run it over Postgres and Oban.
   """
 
   def project do
@@ -134,6 +133,7 @@ defmodule AshBpmn.MixProject do
       extras: [
         {"README.md", title: "Home"},
         "documentation/topics/how-it-works.md",
+        "documentation/topics/what-it-executes.md",
         "documentation/topics/the-designer.md",
         "documentation/topics/running-processes.md",
         "documentation/topics/assignment-and-maker-checker.md",
