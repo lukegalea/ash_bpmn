@@ -124,6 +124,8 @@ the rest, step by step.
 
 <!-- package-card:journeys:start -->
 
+- [Approve a waiting task](https://github.com/lukegalea/ash_enterprise/blob/main/docs/journeys/en/approve_a_waiting_task.md)
+
 ![The designer with a user task selected: its candidates, exclusions, outcomes and timers are in the side panel](documentation/assets/designer-user-task.png)
 
 ![The viewer on a running instance: the nodes holding tokens are marked, with the tasks and events behind them](documentation/assets/viewer-running.png)

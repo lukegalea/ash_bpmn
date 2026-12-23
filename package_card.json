@@ -70,6 +70,12 @@
       "evidence": "lib/mix/tasks/ash_bpmn.install.ex"
     }
   ],
+  "journeys": [
+    {
+      "title": "Approve a waiting task",
+      "page": "https://github.com/lukegalea/ash_enterprise/blob/main/docs/journeys/en/approve_a_waiting_task.md"
+    }
+  ],
   "figures": [
     {
       "path": "documentation/assets/designer-user-task.png",
