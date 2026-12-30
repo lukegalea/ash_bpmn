@@ -19,10 +19,14 @@ defmodule AshBpmn.Check.Proof do
           detail: String.t()
         }
 
+  # the counters of a checked exploration; `:unknown` carries `:detail` and
+  # `:bounded` carries `:reason` instead
   @type stats :: %{
-          states: non_neg_integer(),
-          edges: non_neg_integer(),
-          depth: non_neg_integer()
+          optional(:states) => non_neg_integer(),
+          optional(:edges) => non_neg_integer(),
+          optional(:depth) => non_neg_integer(),
+          optional(:reason) => atom(),
+          optional(:detail) => String.t()
         }
 
   @type t :: %__MODULE__{

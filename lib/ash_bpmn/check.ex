@@ -101,15 +101,16 @@ defmodule AshBpmn.Check do
 
     seed = Map.new(Enum.frequencies(acc.outgoing[start] || []))
 
-    bfs(%{}, :queue.from_list([{seed, nil, nil, 1}]), acc)
+    bfs(%{}, [{seed, nil, nil, 1}], acc)
   end
 
-  # the queue's raw empty representation, as :queue.new/0 builds it and a
-  # drained queue ends as
-  defp bfs(_visited, {[], []}, acc), do: acc
+  # the queue is a plain list, children appended at the end, so the
+  # exploration order stays breadth-first
+  defp bfs(_visited, [], acc), do: acc
 
-  defp bfs(visited, queue, acc) do
-    {{:value, {marking, parent_key, fired_node, depth}}, queue} = :queue.out(queue)
+  defp bfs(visited, [entry | rest], acc) do
+    {marking, parent_key, fired_node, depth} = entry
+    queue = rest
     key = marking_key(marking)
 
     cond do
@@ -145,10 +146,7 @@ defmodule AshBpmn.Check do
 
             acc = %{acc | edges: acc.edges + distinct}
 
-            queue =
-              Enum.reduce(children, queue, fn {m, node}, q ->
-                :queue.in({m, key, node, depth + 1}, q)
-              end)
+            queue = queue ++ Enum.map(children, fn {m, node} -> {m, key, node, depth + 1} end)
 
             if acc.states >= acc.max_states do
               %{acc | truncated?: true}
@@ -306,9 +304,10 @@ defmodule AshBpmn.Check do
           witness: [id],
           detail:
             "human task '#{id}' is never fired: no reachable marking enables it" <>
-              (if Enum.empty?(acc.incoming[id] || []),
-                 do: " (it has no incoming sequence flow)",
-                 else: "")
+              if(Enum.empty?(acc.incoming[id] || []),
+                do: " (it has no incoming sequence flow)",
+                else: ""
+              )
         }
       end
     else
