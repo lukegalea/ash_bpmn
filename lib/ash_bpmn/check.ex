@@ -1,0 +1,336 @@
+# SPDX-FileCopyrightText: 2026 Luke Galea
+# SPDX-License-Identifier: MIT
+
+defmodule AshBpmn.Check do
+  @moduledoc """
+  A state-space check over a compiled process graph (`AshBpmn.Compiler.Graph`):
+  breadth-first over the reachable token markings, with two invariants.
+
+  **Semantics** (fixed here, independent of the engine): tokens live on
+  sequence flows. A node is enabled when an incoming flow carries a token; a
+  parallel-gateway join (more than one incoming flow) is enabled when *all* of
+  them do. Firing consumes the token(s) of the incoming flow(s) — one incoming
+  flow per firing when several carry tokens (an exclusive merge), all of them
+  for a parallel join — and emits on the outgoing flow(s): one successor
+  marking per outgoing flow for an exclusive gateway and for any node whose
+  outgoing flows carry conditions, all outgoing flows at once otherwise. An end
+  event absorbs. The start event is not fired; its outgoing flows seed the
+  first marking.
+
+  **Invariants**
+
+    * `:deadlock` — a marking with tokens and no enabled node. The witness is
+      the shortest firing trace to it (BFS gives shortest), ending at a node
+      that holds a token but cannot fire.
+    * `:reachability` — a human task (`userTask`) the exploration never fired.
+      The witness names the node.
+
+  The verdict is `:violated` with the witnesses, `:bounded` with reason
+  `:max_states` when the exploration hits the cap (never a proof), or `:proved`
+  when every invariant held over the whole reachable space.
+
+  The read side is the compiled graph (`AshBpmn.Compiler.compile/1`'s `{:ok,
+  graph}`) — reuse it rather than re-parsing XML; the binary form is a
+  convenience that compiles first.
+  """
+
+  alias AshBpmn.Check.Proof
+
+  @default_max_states 10_000
+  @default_invariants [:deadlock, :reachability]
+  @human_task "userTask"
+
+  @doc """
+  Checks `xml_or_graph` (BPMN XML, or the compiled graph map) and returns a
+  `AshBpmn.Check.Proof`.
+
+  Options:
+
+    * `:max_states` — the marking cap (default #{@default_max_states});
+    * `:invariants` — a subset of `[:deadlock, :reachability]`
+      (default: both).
+  """
+  @spec check(String.t() | map(), keyword()) :: Proof.t()
+  def check(xml_or_graph, opts \\ [])
+
+  def check(xml, opts) when is_binary(xml) do
+    case AshBpmn.Compiler.compile(xml) do
+      {:ok, graph} -> check(graph, opts)
+      {:error, errors} -> Proof.unknown("the document does not compile: #{detail(errors)}")
+    end
+  end
+
+  def check(%{} = graph, opts) when is_map_key(graph, "nodes") do
+    invariants = Keyword.get(opts, :invariants, @default_invariants)
+    max_states = Keyword.get(opts, :max_states, @default_max_states)
+
+    case graph["start"] do
+      nil ->
+        Proof.unknown("the graph has no start event")
+
+      start ->
+        graph
+        |> explore(start, max_states)
+        |> judge(invariants)
+    end
+  end
+
+  # ---- exploration ---------------------------------------------------------------------------
+
+  # BFS: `visited` is the set of marking keys already expanded; the queue holds
+  # `{marking, parent key, fired node, depth}`; `acc` carries the parent map
+  # (for witnesses), the fired set, the first deadlock and the counters.
+  defp explore(graph, start, max_states) do
+    flows = graph["flows"] || %{}
+    nodes = graph["nodes"] || %{}
+
+    acc = %{
+      flows: flows,
+      nodes: nodes,
+      incoming: index_by(flows, "to"),
+      outgoing: index_by(flows, "from"),
+      max_states: max_states,
+      parent: %{},
+      fired: MapSet.new(),
+      deadlock: nil,
+      states: 0,
+      edges: 0,
+      depth: 0,
+      truncated?: false
+    }
+
+    seed = Map.new(Enum.frequencies(acc.outgoing[start] || []))
+
+    bfs(%{}, :queue.from_list([{seed, nil, nil, 1}]), acc)
+  end
+
+  # the queue's raw empty representation, as :queue.new/0 builds it and a
+  # drained queue ends as
+  defp bfs(_visited, {[], []}, acc), do: acc
+
+  defp bfs(visited, queue, acc) do
+    {{:value, {marking, parent_key, fired_node, depth}}, queue} = :queue.out(queue)
+    key = marking_key(marking)
+
+    cond do
+      Map.has_key?(visited, key) ->
+        bfs(visited, queue, acc)
+
+      # every token absorbed: nothing fires from here and it is not a state
+      marking == %{} ->
+        bfs(visited, queue, acc)
+
+      true ->
+        visited = Map.put(visited, key, true)
+
+        acc =
+          acc
+          |> Map.put(
+            :parent,
+            if(parent_key,
+              do: Map.put(acc.parent, key, {parent_key, fired_node}),
+              else: acc.parent
+            )
+          )
+          |> Map.update(:fired, MapSet.new(), fn seen ->
+            if fired_node, do: MapSet.put(seen, fired_node), else: seen
+          end)
+          |> Map.put(:depth, max(acc.depth, depth))
+          |> Map.put(:states, acc.states + 1)
+
+        case deadlock(marking, acc) do
+          nil ->
+            children = successors(marking, acc)
+            distinct = children |> Map.new(fn {m, _} -> {marking_key(m), true} end) |> map_size()
+
+            acc = %{acc | edges: acc.edges + distinct}
+
+            queue =
+              Enum.reduce(children, queue, fn {m, node}, q ->
+                :queue.in({m, key, node, depth + 1}, q)
+              end)
+
+            if acc.states >= acc.max_states do
+              %{acc | truncated?: true}
+            else
+              bfs(visited, queue, acc)
+            end
+
+          stuck_node ->
+            %{acc | deadlock: {marking, stuck_node}}
+        end
+    end
+  end
+
+  # ---- marking algebra -----------------------------------------------------------------------
+
+  defp marking_key(marking), do: marking |> Enum.map(fn {f, n} -> [f, n] end) |> Enum.sort()
+
+  defp has_tokens?(marking), do: Enum.any?(marking, fn {_f, n} -> n > 0 end)
+
+  # the first (id-sorted) node that holds a token but cannot fire
+  defp deadlock(marking, acc) do
+    if has_tokens?(marking) and enabled_nodes(marking, acc) == [] do
+      acc.nodes
+      |> Map.keys()
+      |> Enum.sort()
+      |> Enum.find(fn id -> holds_token?(id, marking, acc) and not enabled?(id, marking, acc) end)
+    end
+  end
+
+  defp holds_token?(id, marking, acc) do
+    Enum.any?(acc.incoming[id] || [], fn f -> (marking[f] || 0) > 0 end)
+  end
+
+  defp enabled_nodes(marking, acc) do
+    acc.nodes
+    |> Map.keys()
+    |> Enum.filter(fn id -> holds_token?(id, marking, acc) and enabled?(id, marking, acc) end)
+  end
+
+  defp enabled?(id, marking, acc) do
+    incoming = acc.incoming[id] || []
+
+    if parallel_join?(id, acc) do
+      incoming != [] and Enum.all?(incoming, fn f -> (marking[f] || 0) > 0 end)
+    else
+      Enum.any?(incoming, fn f -> (marking[f] || 0) > 0 end)
+    end
+  end
+
+  defp parallel_join?(id, acc) do
+    acc.nodes[id]["type"] == "parallelGateway" and length(acc.incoming[id] || []) > 1
+  end
+
+  # The successor markings of `marking`, each tagged with the node whose firing
+  # produced it.
+  defp successors(marking, acc) do
+    for node <- enabled_nodes(marking, acc),
+        consumed <- consumed_sets(node, marking, acc),
+        emit <- emit_sets(node, acc),
+        reduce: [] do
+      out ->
+        next =
+          marking
+          |> then(fn m -> Enum.reduce(consumed, m, fn f, m -> take_token(m, f) end) end)
+          |> put_tokens(emit)
+
+        [{next, node} | out]
+    end
+    |> Enum.reverse()
+  end
+
+  defp consumed_sets(node, marking, acc) do
+    incoming = acc.incoming[node] || []
+
+    if parallel_join?(node, acc) do
+      [incoming]
+    else
+      incoming |> Enum.filter(fn f -> (marking[f] || 0) > 0 end) |> Enum.map(&[&1])
+    end
+  end
+
+  defp emit_sets(node, acc) do
+    node_type = acc.nodes[node]["type"]
+    outgoing = acc.outgoing[node] || []
+
+    cond do
+      node_type == "endEvent" ->
+        [[]]
+
+      node_type == "exclusiveGateway" ->
+        Enum.map(outgoing, &[&1])
+
+      length(outgoing) > 1 and Enum.any?(outgoing, fn f -> acc.flows[f]["condition"] end) ->
+        Enum.map(outgoing, &[&1])
+
+      true ->
+        [outgoing]
+    end
+  end
+
+  defp take_token(marking, flow) do
+    case marking[flow] do
+      1 -> Map.delete(marking, flow)
+      n when is_integer(n) and n > 1 -> Map.put(marking, flow, n - 1)
+      _ -> marking
+    end
+  end
+
+  defp put_tokens(marking, flows),
+    do: Enum.reduce(flows, marking, &Map.update(&2, &1, 1, fn n -> n + 1 end))
+
+  defp index_by(flows, key) do
+    flows
+    |> Enum.group_by(fn {_id, f} -> f[key] end, fn {id, _f} -> id end)
+  end
+
+  # ---- verdicts ------------------------------------------------------------------------------
+
+  defp judge(acc, invariants) do
+    stats = %{states: acc.states, edges: acc.edges, depth: acc.depth}
+
+    cond do
+      acc.truncated? ->
+        Proof.bounded(:max_states, stats)
+
+      acc.deadlock != nil and :deadlock in invariants ->
+        {marking, stuck_node} = acc.deadlock
+
+        [
+          %{
+            invariant: :deadlock,
+            witness: witness(acc, marking_key(marking)) ++ [stuck_node],
+            detail:
+              "marking #{inspect(marking)} has tokens and no enabled node; " <>
+                "'#{stuck_node}' cannot fire"
+          }
+        ]
+        |> Proof.violated(stats)
+
+      reachability_violations(acc, invariants) != [] ->
+        Proof.violated(reachability_violations(acc, invariants), stats)
+
+      true ->
+        Proof.proved(stats)
+    end
+  end
+
+  defp reachability_violations(acc, invariants) do
+    if :reachability in invariants do
+      for {id, node} <- acc.nodes,
+          node["type"] == @human_task,
+          id not in acc.fired do
+        %{
+          invariant: :reachability,
+          witness: [id],
+          detail:
+            "human task '#{id}' is never fired: no reachable marking enables it" <>
+              (if Enum.empty?(acc.incoming[id] || []),
+                 do: " (it has no incoming sequence flow)",
+                 else: "")
+        }
+      end
+    else
+      []
+    end
+  end
+
+  # the shortest firing trace to `key`, from the BFS parents
+  defp witness(acc, key) do
+    acc.parent
+    |> trace(key)
+    |> Enum.reverse()
+  end
+
+  defp trace(_parent, nil), do: []
+
+  defp trace(parent, key) do
+    case parent[key] do
+      {prev, node} -> [node | trace(parent, prev)]
+      nil -> []
+    end
+  end
+
+  defp detail(errors), do: Enum.map_join(errors, "; ", &"#{&1[:path]}: #{&1[:message]}")
+end
