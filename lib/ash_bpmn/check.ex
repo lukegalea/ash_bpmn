@@ -48,7 +48,9 @@ defmodule AshBpmn.Check do
 
     * `:max_states` — the marking cap (default #{@default_max_states});
     * `:invariants` — a subset of `[:deadlock, :reachability]`
-      (default: both).
+      (default: both). None, or one that does not exist, raises
+      `ArgumentError`. The search stops at a deadlock, so with
+      `:reachability` alone a graph that deadlocks is `:unknown`.
   """
   @spec check(String.t() | map(), keyword()) :: Proof.t()
   def check(xml_or_graph, opts \\ [])
@@ -61,7 +63,7 @@ defmodule AshBpmn.Check do
   end
 
   def check(%{} = graph, opts) when is_map_key(graph, "nodes") do
-    invariants = Keyword.get(opts, :invariants, @default_invariants)
+    invariants = opts |> Keyword.get(:invariants, @default_invariants) |> known!()
     max_states = Keyword.get(opts, :max_states, @default_max_states)
 
     case graph["start"] do
@@ -265,6 +267,20 @@ defmodule AshBpmn.Check do
 
   # ---- verdicts ------------------------------------------------------------------------------
 
+  # A misspelt invariant would be proved of every graph.
+  defp known!([_ | _] = invariants) do
+    case invariants -- @default_invariants do
+      [] -> invariants
+      unknown -> raise ArgumentError, "unknown invariants: #{inspect(unknown)}"
+    end
+  end
+
+  defp known!(other) do
+    raise ArgumentError,
+          "invariants must be a non-empty list of #{inspect(@default_invariants)}, " <>
+            "got: #{inspect(other)}"
+  end
+
   defp judge(acc, invariants) do
     stats = %{states: acc.states, edges: acc.edges, depth: acc.depth}
 
@@ -285,6 +301,12 @@ defmodule AshBpmn.Check do
           }
         ]
         |> Proof.violated(stats)
+
+      acc.deadlock != nil ->
+        Proof.unknown(
+          "the search stopped at a deadlock, so what is reachable past it is not known; " <>
+            "check :deadlock too"
+        )
 
       reachability_violations(acc, invariants) != [] ->
         Proof.violated(reachability_violations(acc, invariants), stats)

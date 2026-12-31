@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 defmodule AshBpmn.CheckTest do
-  use ExUnit.Case, async: true
+  # Not async: one describe swaps the Mix shell, which is global.
+  use ExUnit.Case, async: false
 
   alias AshBpmn.Check
 
@@ -57,6 +58,55 @@ defmodule AshBpmn.CheckTest do
       assert [%{invariant: :reachability} = violation] = proof.violations
       assert violation.witness == ["Human_1"]
       assert violation.detail =~ "no incoming sequence flow"
+    end
+  end
+
+  describe "what cannot be checked is never proved" do
+    test "an invariant that does not exist raises" do
+      xml = read_fixture("linear.bpmn")
+
+      for invariants <- [[:deadlocks], [], nil, [:deadlock, :liveness]] do
+        assert_raise ArgumentError, ~r/invariants/, fn ->
+          Check.check(xml, invariants: invariants)
+        end
+      end
+    end
+
+    test "reachability alone is unknown on a graph that deadlocks" do
+      proof = Check.check(deadlock_xml(), invariants: [:reachability])
+      assert proof.verdict == :unknown
+      assert proof.stats.detail =~ "stopped at a deadlock"
+    end
+  end
+
+  describe "the task's exit code" do
+    @describetag :tmp_dir
+
+    setup do
+      shell = Mix.shell()
+      Mix.shell(Mix.Shell.Process)
+      on_exit(fn -> Mix.shell(shell) end)
+    end
+
+    defp exit_code(tmp_dir, xml, args \\ []) do
+      path = Path.join(tmp_dir, "a.bpmn")
+      File.write!(path, xml)
+      if Mix.Tasks.AshBpmn.Check.run([path | args]) == :ok, do: 0
+    catch
+      :exit, {:shutdown, code} -> code
+    end
+
+    test "is 0 proved, 1 violated and 2 when the document does not compile", %{tmp_dir: dir} do
+      assert exit_code(dir, read_fixture("linear.bpmn")) == 0
+      assert exit_code(dir, deadlock_xml()) == 1
+      assert exit_code(dir, "<definitions/>") == 2
+      assert_received {:mix_shell, :error, ["the document does not compile" <> _]}
+    end
+
+    test "refuses an invariant that does not exist", %{tmp_dir: dir} do
+      assert_raise Mix.Error, ~r/unknown invariant "deadlok"/, fn ->
+        exit_code(dir, read_fixture("linear.bpmn"), ["--invariants", "deadlok"])
+      end
     end
   end
 
