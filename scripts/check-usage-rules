@@ -254,18 +254,20 @@ defmodule UsageRulesCheck do
 
   defp block(body, module, public?, all?) do
     {found, _} =
-      Enum.flat_map_reduce(body, false, fn node, hidden? ->
+      Enum.flat_map_reduce(body, {false, []}, fn node, {hidden?, hid} = state ->
         case node do
-          {:@, _, [{:doc, _, [false]}]} -> {[], true}
-          {:@, _, [{:impl, _, [value]}]} when value != false -> {[], true}
-          {:@, _, [{attr, _, args}]} -> {attribute(attr, args, module, public?), hidden?}
+          {:@, _, [{:doc, _, [false]}]} -> {[], {true, hid}}
+          {:@, _, [{:impl, _, [value]}]} when value != false -> {[], {true, hid}}
+          {:@, _, [{attr, _, args}]} -> {attribute(attr, args, module, public?), state}
           {kind, _, [head | _]} when kind in [:def, :defmacro, :defguard, :defdelegate] ->
-            shown = if public? and not hidden?, do: function(kind, head, module), else: []
-            {shown ++ declarations(node, module), false}
-          {kind, _, _} when kind in [:defp, :defmacrop, :defguardp] -> {declarations(node, module), false}
-          {kind, _, [_ | _]} when kind in [:defmodule, :defprotocol] -> {walk(node, module, all?), hidden?}
-          {kind, _, [_ | _] = args} when kind in @branching -> {block(bodies(args), module, public?, all?), hidden?}
-          other -> {declarations(other, module), hidden?}
+            # What `@doc false` says of one clause, it says of the ones after it.
+            offers = if public?, do: function(kind, head, module), else: []
+            hid = if hidden?, do: offers ++ hid, else: hid
+            {(offers -- hid) ++ declarations(node, module), {false, hid}}
+          {kind, _, _} when kind in [:defp, :defmacrop, :defguardp] -> {declarations(node, module), {false, hid}}
+          {kind, _, [_ | _]} when kind in [:defmodule, :defprotocol] -> {walk(node, module, all?), state}
+          {kind, _, [_ | _] = args} when kind in @branching -> {block(bodies(args), module, public?, all?), state}
+          other -> {declarations(other, module), state}
         end
       end)
 
