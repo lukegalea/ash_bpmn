@@ -10,8 +10,9 @@ defmodule Mix.Tasks.AshBpmn.Check do
       mix ash_bpmn.check FILE.bpmn [--max-states N] [--invariants deadlock,reachability]
 
   Prints the proof as JSON (`verdict`, `violations` with their `witness`
-  traces, `stats`); exits 1 when the verdict is `:violated`, 2 when the
-  document does not compile.
+  traces, `stats`); exits 1 when the verdict is `:violated`, 2 when
+  nothing could be checked, as for a document that does not compile. A search `--max-states` stopped proves nothing and
+  still exits 0, with the verdict `:bounded`: gate on the verdict.
   """
 
   use Mix.Task
@@ -35,7 +36,7 @@ defmodule Mix.Tasks.AshBpmn.Check do
           proof = Check.check(xml, opts)
 
           print_proof(proof)
-          if proof.verdict == :violated, do: 1, else: 0
+          exit_code(proof.verdict)
 
         _ ->
           Mix.shell().error("usage: mix ash_bpmn.check FILE.bpmn [--max-states N]")
@@ -44,6 +45,10 @@ defmodule Mix.Tasks.AshBpmn.Check do
 
     if exit_code == 0, do: :ok, else: exit({:shutdown, exit_code})
   end
+
+  defp exit_code(:violated), do: 1
+  defp exit_code(:unknown), do: 2
+  defp exit_code(_proved_or_bounded), do: 0
 
   # the unknown verdict's detail goes to stderr and counts as a compile failure
   defp print_proof(%{verdict: :unknown, stats: %{detail: detail}}) do
@@ -62,6 +67,10 @@ defmodule Mix.Tasks.AshBpmn.Check do
     text
     |> String.split(",")
     |> Enum.map(&String.trim/1)
-    |> Enum.map(&String.to_existing_atom/1)
+    |> Enum.map(fn
+      "deadlock" -> :deadlock
+      "reachability" -> :reachability
+      other -> Mix.raise("unknown invariant #{inspect(other)}: use deadlock, reachability")
+    end)
   end
 end

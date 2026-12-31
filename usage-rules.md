@@ -427,11 +427,11 @@ gateway conditions, never in resolver specs, never in the invoker.
     `"bounded"` means `--max-states` (default 10,000) stopped the search and proves
     nothing.
     **Gate on `verdict` being `"proved"`, not on the exit code:** 1 is `"violated"`
-    and 2 a usage error, but `"bounded"`, and a document that does not compile
-    (errors on stderr, no JSON), exit 0. In code, `AshBpmn.Check.check/2` takes XML
+    and 2 is a usage error or a document that does not compile (errors on stderr, no
+    JSON), but `"bounded"` exits 0. In code, `AshBpmn.Check.check/2` takes XML
     or a compiled graph (a definition's `graph`), with `:invariants` and
-    `:max_states`; XML that does not compile is `:unknown`. Leave `:invariants` out
-    rather than passing `nil`. The task does not start your application, so check a
+    `:max_states`; XML that does not compile is `:unknown`, and an invariant that does
+    not exist raises. The task does not start your application, so check a
     diagram whose compile asks the running host (a decision resolver's `exists?/1`)
     in code.
 
@@ -446,7 +446,8 @@ gateway conditions, never in resolver specs, never in the invoker.
       task behind one is reported unreachable: check such a diagram with
       `--invariants deadlock`;
     - an end event, even a terminate or error end, takes only its own token;
-    - the search stops at the first deadlock, so never ask for `reachability` alone.
+    - the search stops at the first deadlock, so a diagram that has one is `:unknown`
+      to a check of `reachability` alone.
 
 ## Testing
 
