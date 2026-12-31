@@ -22,8 +22,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export MIX_ENV=test
 
-all=(compile compile-dev format credo unused-deps iron-laws docs deps.audit hex.audit)
-push=(compile compile-dev format credo unused-deps iron-laws)
+all=(compile compile-dev format credo usage-rules unused-deps iron-laws docs deps.audit hex.audit)
+push=(compile compile-dev format credo usage-rules unused-deps iron-laws)
 
 step() {
   case "$1" in
@@ -32,6 +32,11 @@ step() {
     compile-dev) MIX_ENV=dev mix compile --warnings-as-errors ;;
     format) mix format --check-formatted ;;
     credo) mix credo --strict ;;
+    # A module or task the usage rules name must exist, and a change to what
+    # lib/ offers its callers comes with a change to usage-rules.md, or a
+    # commit trailer saying why not. A copy of lukegalea/ci-kit
+    # usage-rules-check: fix it there.
+    usage-rules) scripts/check-usage-rules ;;
     unused-deps) mix deps.unlock --check-unused ;;
     # Runs under MIX_ENV=dev itself: ash_agent_tools is a dev-only dependency.
     iron-laws) scripts/iron-laws.sh tree ;;
