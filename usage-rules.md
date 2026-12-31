@@ -33,6 +33,11 @@ gateway conditions, never in resolver specs, never in the invoker.
    The subtraction happens in data construction, not policy evaluation. The task
    records what was subtracted (`excluded_principal_ids`), so a candidate team the
    maker belongs to does not let them back in.
+   A definition's and a subscription's publish refuse a `userTask` exclusion whose
+   `subject.` field none of the process's subject resources has. Those are known only
+   from the subscriptions that start it with the matched record as subject, so with
+   none nothing is checked. A host action that restates either resource's `:publish`
+   steps adds that resource's `SubjectFieldsExist` validation.
 2. **Candidates are rows.** Human task candidate lists are materialized into
    `TaskCandidate` rows at task creation. Task lists are one indexed query joined
    on principal ids. Do not add per-row policy evaluation on top.
@@ -89,6 +94,12 @@ gateway conditions, never in resolver specs, never in the invoker.
     business rule task -> promote a signal -> gateway reads `routing.<name>`. A
     gateway that dereferenced a decision would do I/O inside a code path that is
     otherwise pure and in-process, and would put the decision back inside the graph.
+    Past a parallel join the one token keeps each `routing.<name>` its branches agree
+    on, or else the change of the one branch that changed it since the fork; failing
+    both it is null, and the join's `:node_completed` event names the values under
+    `"routing_conflicts"`. The step straight after a user task also reads
+    `task.outcome`: the person's answer, or `"expired"`, so a flow on
+    `task.outcome = null` does not catch an expiry.
 12. **One binding vocabulary for every call a node makes.** Declared FEEL inputs
     (`ash:inputs`) and promoted signals (`ash:promote`) mean the same thing on a
     `businessRuleTask`, a `serviceTask` and a `sendTask`, and are extracted,
@@ -390,6 +401,52 @@ gateway conditions, never in resolver specs, never in the invoker.
     take that lock first; it is called with the tenant, and must take the lock the host's
     writes take, until the transaction ends. Inside the engine, a row or advisory lock is
     taken in a `Step.transaction/3` given `lock:`, or after `AshBpmn.LockOrder.host_lock!/1`.
+42. **Multi-instance is parallel only, and what follows it runs once.** A service,
+    send, business rule or user task, or a call activity, holding
+    `<bpmn2:multiInstanceLoopCharacteristics isSequential="false">` with
+    `<ash:collection from="subject.property_ids" as="property_id"/>` inside it runs
+    once per element, each on its own token with the element in `routing.<as>`. The
+    collection is a list of scalars (ids, not records): an empty one carries straight
+    on, a null one is a failure. The flow after the activity is taken once, after the
+    last element; neither `routing.<as>` nor a value an element promotes
+    (`ash:promote`) goes with it. After a user task, `task.outcome` is the outcome
+    every element shares (an expired one counts as `"expired"`), and null when they
+    differ, so give the flow or gateway that reads it a default. With no flow to
+    take, the last completion is refused if the elements agree, and the instance
+    fails at the task (`"no_flow_selected"`) if they differ or the last one expired.
+    A call activity's child gets the parent's subject and is not told its element.
+    Boundary events on a multi-instance activity are refused: put an `ash:timer` on
+    the user task, or draw the deadline inside the called process.
+43. **Check a diagram's token flow before publishing it; `publish` does not.**
+    `mix ash_bpmn.check FILE.bpmn [--max-states N] [--invariants deadlock,reachability]`
+    compiles the diagram and explores how tokens can move along its flows.
+    `deadlock` is tokens left with nothing able to fire; `reachability` is a
+    `userTask` that never fires. Omit `--invariants` for both. It prints JSON:
+    `verdict`, `violations` (each with `invariant`, `witness` node ids and `detail`)
+    and `stats`. `"proved"` means the invariants asked for held over that whole model;
+    `"bounded"` means `--max-states` (default 10,000) stopped the search and proves
+    nothing.
+    **Gate on `verdict` being `"proved"`, not on the exit code:** 1 is `"violated"`
+    and 2 a usage error, but `"bounded"`, and a document that does not compile
+    (errors on stderr, no JSON), exit 0. In code, `AshBpmn.Check.check/2` takes XML
+    or a compiled graph (a definition's `graph`), with `:invariants` and
+    `:max_states`; XML that does not compile is `:unknown`. Leave `:invariants` out
+    rather than passing `nil`. The task does not start your application, so check a
+    diagram whose compile asks the running host (a decision resolver's `exists?/1`)
+    in code.
+
+    The model is not the engine:
+
+    - conditions are not evaluated, so every branch of an exclusive gateway is
+      possible;
+    - a parallel join is strict, where the engine stops waiting for a branch that can
+      no longer come, so an exclusive choice feeding a join is reported as a
+      `deadlock` the engine would pass;
+    - nothing leads into a boundary event, so its path is not explored and a user
+      task behind one is reported unreachable: check such a diagram with
+      `--invariants deadlock`;
+    - an end event, even a terminate or error end, takes only its own token;
+    - the search stops at the first deadlock, so never ask for `reachability` alone.
 
 ## Testing
 
@@ -408,6 +465,13 @@ gateway conditions, never in resolver specs, never in the invoker.
   starvation, instance failure after max attempts. A process suite that only tests
   the happy path is testing a distributed system for the absence of its defining
   property.
+- To change an `:ash_bpmn` setting (`:oban_testing`, `:event_source`,
+  `:decision_resolver`, …) for one test, set
+  `config :scoped_env, process_overrides?: true` in `config/test.exs`, call
+  `ScopedEnv.Test.start!()` in `test_helper.exs`, and use
+  `ScopedEnv.Test.put_env(:ash_bpmn, key, value)` rather than
+  `Application.put_env/3`. It holds for the test's own process tree, so the test can
+  run async.
 
 ## The iron laws and the judge
 
