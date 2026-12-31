@@ -28,6 +28,9 @@ gateway conditions, never in resolver specs, never in the invoker.
 
 ## Rules
 
+`mix ash_bpmn.install` adds `:ash_bpmn` to `import_deps` in your `.formatter.exs`, and nothing
+else.
+
 1. **Never `forbid_if` for maker-checker.** Segregation of duties is expressed as
    `excluding:` on the approval/task config, applied when candidates are resolved.
    The subtraction happens in data construction, not policy evaluation. The task
