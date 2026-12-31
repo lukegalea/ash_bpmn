@@ -143,8 +143,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0 # the usage rules check compares with the base branch
       - uses: ./.github/actions/setup-elixir
       - run: scripts/pre-ci format
+      # Here because this job is required to merge.
+      - name: The usage rules keep up with the code
+        run: scripts/pre-ci usage-rules
 
   credo:
     name: mix credo --strict
