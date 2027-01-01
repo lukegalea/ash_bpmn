@@ -252,21 +252,19 @@ defmodule AshBpmn.TriggersTest do
       assert Exception.message(error) =~ ~r/may not match/
     end
 
-    test "kind :signal is the one exception to the cycle refusal" do
-      # Audited by fiat in the double (see test/support/triggers.ex), so this
-      # proves the *cycle* check is what passes, not the audit check.
-      published =
-        publish!(
-          subscribe!("signal_exception", @acme, %{
-            kind: :signal,
-            signal_name: "payout.approved",
-            match_resource: "AshBpmn.TenantTest.Dispatch",
-            match_action: nil,
-            match_action_type: nil
-          })
-        )
+    test "a :signal subscription is refused, because the sweep would never offer it an event" do
+      sub =
+        subscribe!("signal_unswept", @acme, %{
+          kind: :signal,
+          signal_name: "payout.approved",
+          match_resource: "TriggerTest.Payout",
+          match_action: nil,
+          match_action_type: nil
+        })
 
-      assert published.status == :published
+      error = publish_error(sub)
+      assert Exception.message(error) =~ "cannot be published yet"
+      assert Exception.message(error) =~ "signal catch event"
     end
 
     test "a :signal subscription without a signal_name is refused" do

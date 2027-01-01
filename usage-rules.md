@@ -198,6 +198,9 @@ else.
     log to the engine's sweep. It is the only coupling to that log; the engine never
     sees the log's own types. The trigger sweep raises at start without one, so
     subscriptions and signal delivery do not run on a host that has not set it.
+    A signal does not start a process: publishing a `kind: :signal` subscription is
+    refused. A signal wakes a running instance parked at a signal catch event; to
+    start one, subscribe with `kind: :message` to the record the signal is about.
 23. **A parked token is `:waiting`, not stuck.** A token at a catch node (timer,
     message, signal, call-activity return) has no job queued and may sit that way
     for months; that is a correct steady state. Leave its status to the engine:

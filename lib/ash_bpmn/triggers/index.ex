@@ -46,8 +46,8 @@ defmodule AshBpmn.Triggers.Index do
   **and enabled** `kind: :message` subscriptions, deliberately cross-tenant:
   the index answers "does *anyone* care about this resource", and the
   per-tenant question is answered later by the sweep, inside that tenant's
-  scope. A resource name is not customer data. (Signal subscriptions are a
-  later phase and are not indexed.)
+  scope. A resource name is not customer data. (A signal
+  subscription cannot be published, so there is none to index.)
   """
 
   use GenServer
