@@ -1053,6 +1053,8 @@ defmodule AshBpmn.Triggers.Correlator do
 
   # Only the host's answer is rescued. One subscription's process the loader cannot resolve
   # is that subscription's failure, and must not roll back what the event started for others.
+  # A database error is the exception: Postgres has aborted the event's transaction by then, so
+  # every subscription is recorded `:funnel_error`.
   defp host_definition(definition_resource, process_key, scope) do
     case DefinitionLoader.resolve(definition_resource, process_key, scope) do
       {:ok, %{} = definition} ->
