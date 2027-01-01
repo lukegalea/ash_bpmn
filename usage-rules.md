@@ -53,6 +53,14 @@ else.
    A changed process is a new version (or a new key if token topology changes).
    The one deletion is `discard`, and it removes a draft only: published and
    retired rows are pinned by the instances that ran them.
+   Which version a *new* instance runs, when the start names only a key, is yours to
+   choose: implement `resolve/3` on your `AshBpmn.DefinitionLoader`
+   (`config :ash_bpmn, definition_loader: ...`). It is asked by
+   `start_instance(process: key)`, a process a subscription starts for an event, a call
+   activity with no pinned version, and `restart_instance/2` with no target. Without it,
+   or when it answers `:default`, the tenant's latest published version starts. So do not
+   read `latest_published` to say what will start, and make `load/4` reach whatever
+   `resolve/3` answers, or the instance stops at its first step.
 5. **Tokens carry routing, not business data.** A token row holds node ids and
    status. Everything else is read from the subject through Ash at execution time.
 6. **Timers must be cancellable.** Task completion cancels the task's outstanding
@@ -281,7 +289,10 @@ else.
     its cursor passes the event. Failed rows do not hold the
     `(subscription_id, event_id)` identity, so
     `AshBpmn.Triggers.Correlator.dispatch_event/4` with `redrive: true` can run
-    the event again, and at most one start per event still holds. Publishing a
+    the event again, and at most one start per event still holds. A `:no_definition` row
+    means nothing is published under the key, or, with text in `error`, that your
+    definition loader refused or raised; no version was pinned, so a re-drive runs the one
+    the loader answers then. Publishing a
     subscription's next version retires the previous one in the same transaction
     and stamps the event boundary between them (`effective_sequence`,
     `retired_sequence`); each event belongs to one version. Run

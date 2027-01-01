@@ -223,7 +223,8 @@ defmodule AshBpmn.Resources.Dispatch do
         attribute :error, :string do
           public? true
 
-          description "What the funnel raised, on a :funnel_error row. Nil otherwise."
+          description "What the funnel raised, on a :funnel_error row, or what the host's " <>
+                        "definition loader answered, on a :no_definition one it refused."
         end
 
         attribute :process_key, :string do

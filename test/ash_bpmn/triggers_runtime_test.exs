@@ -25,6 +25,47 @@ defmodule AshBpmn.TriggersRuntimeTest do
   @globex Ecto.UUID.generate()
   @delta Ecto.UUID.generate()
 
+  # A host's loader: the test says what it answers for a key, and may keep baselines in
+  # another tenant, which `load/4` then reaches as a host's own would.
+  defmodule ChoosingLoader do
+    @moduledoc false
+    @behaviour AshBpmn.DefinitionLoader
+
+    alias AshBpmn.DefinitionLoader.Default
+
+    def choose(key, answer), do: Process.put({__MODULE__, key}, answer)
+    def baselines_in(tenant), do: Process.put({__MODULE__, :baselines}, tenant)
+
+    @impl true
+    def load(resource, id, instance, scope) do
+      with {:error, :not_found} <- Default.load(resource, id, instance, scope),
+           tenant when is_binary(tenant) <- Process.get({__MODULE__, :baselines}) do
+        Default.load(resource, id, instance, %{scope | tenant: tenant})
+      else
+        nil -> {:error, :not_found}
+        answer -> answer
+      end
+    end
+
+    @impl true
+    def resolve(_resource, key, scope) do
+      send(self(), {:asked, key, scope.tenant})
+
+      case Process.get({__MODULE__, key}, :default) do
+        answer when is_function(answer, 0) -> answer.()
+        answer -> answer
+      end
+    end
+  end
+
+  defmodule LoadOnlyLoader do
+    @moduledoc false
+    @behaviour AshBpmn.DefinitionLoader
+
+    @impl true
+    defdelegate load(resource, id, instance, scope), to: AshBpmn.DefinitionLoader.Default
+  end
+
   setup do
     previous_source = Application.get_env(:ash_bpmn, :event_source)
     previous_resolver = Application.get_env(:ash_bpmn, :decision_resolver)
@@ -304,6 +345,178 @@ defmodule AshBpmn.TriggersRuntimeTest do
     end
   end
 
+  # ── Which definition ──────────────────────────────────────────────────
+
+  describe "the definition an event starts is the host's to choose" do
+    setup do
+      ScopedEnv.Test.put_env(:ash_bpmn, :definition_loader, ChoosingLoader)
+      :ok
+    end
+
+    test "the version the loader answers, though a newer one is published" do
+      v1 = publish_definition!(@acme, "chosen")
+      _v2 = publish_definition!(@acme, "chosen")
+      ChoosingLoader.choose("chosen", {:ok, v1})
+      sub = subscribe!(@acme, "older", %{process_key: "chosen"})
+      flush_asked()
+
+      TriggerTest.EventSource.append!(@acme)
+      sweep!(@acme)
+
+      assert [%{status: :started, reason: nil, error: nil} = dispatch] =
+               dispatches!(@acme, sub.id)
+
+      assert instance!(dispatch.instance_id).definition_id == v1.id
+
+      # Asked once for the one start, in the event's tenant.
+      assert_received {:asked, "chosen", @acme}
+      refute_received {:asked, "chosen", _tenant}
+    end
+
+    test "a baseline of another tenant, run by an instance of the event's own" do
+      baseline = publish_definition!(@globex, "baseline")
+      ChoosingLoader.baselines_in(@globex)
+      ChoosingLoader.choose("baseline", {:ok, baseline})
+      sub = subscribe!(@acme, "baseline", %{process_key: "baseline"})
+
+      TriggerTest.EventSource.append!(@acme)
+      sweep!(@acme)
+
+      assert [%{status: :started} = dispatch] = dispatches!(@acme, sub.id)
+      instance = instance!(dispatch.instance_id)
+      assert instance.definition_id == baseline.id
+      assert instance.organization_id == @acme
+      assert instance.status == :completed
+      assert instance_ids!(@globex) == []
+    end
+
+    test "a process a decision names is resolved the same way" do
+      v1 = publish_definition!(@acme, "decided")
+      _v2 = publish_definition!(@acme, "decided")
+      ChoosingLoader.choose("decided", {:ok, v1})
+
+      TriggerTest.DecisionResolver.set_decide(fn _ref, _inputs, _ctx ->
+        {:ok, %{outputs: %{"process_key" => "decided"}}}
+      end)
+
+      sub =
+        subscribe!(@acme, "decided", %{
+          process_key: nil,
+          route_kind: :decision,
+          decision_key: "routing"
+        })
+
+      TriggerTest.EventSource.append!(@acme)
+      sweep!(@acme)
+
+      assert [%{status: :started} = dispatch] = dispatches!(@acme, sub.id)
+      assert instance!(dispatch.instance_id).definition_id == v1.id
+    end
+
+    test "a loader that refuses starts nothing and the row says why" do
+      # Published in the tenant, so falling back to it would be a guess.
+      publish_definition!(@acme, "refused")
+      ChoosingLoader.choose("refused", {:error, :not_bound})
+      sub = subscribe!(@acme, "refused", %{process_key: "refused"})
+
+      event = TriggerTest.EventSource.append!(@acme)
+      assert :ok = sweep!(@acme)
+
+      assert [%{status: :failed, reason: :no_definition, process_key: "refused"} = row] =
+               dispatches!(@acme, sub.id)
+
+      assert row.error =~ "refused to resolve process refused"
+      assert row.error =~ ":not_bound"
+      assert row.instance_id == nil
+      assert instance_ids!(@acme) == []
+      assert cursor!(@acme).last_sequence == event.sequence
+    end
+
+    test "a loader that raises costs its own subscription the start, and no other" do
+      publish_definition!(@acme, "sound")
+      publish_definition!(@acme, "broken")
+      broken = subscribe!(@acme, "broken", %{process_key: "broken"})
+      sound = subscribe!(@acme, "sound", %{process_key: "sound"})
+
+      # After publishing, which asks the loader too.
+      ChoosingLoader.choose("broken", fn -> raise "the bindings are unreadable" end)
+
+      event = TriggerTest.EventSource.append!(@acme)
+      assert :ok = sweep!(@acme)
+
+      assert [%{status: :failed, reason: :no_definition, error: error}] =
+               dispatches!(@acme, broken.id)
+
+      assert error =~ "the bindings are unreadable"
+      assert [%{status: :started}] = dispatches!(@acme, sound.id)
+      assert length(instance_ids!(@acme)) == 1
+      assert cursor!(@acme).last_sequence == event.sequence
+    end
+
+    test "a replayed or re-driven event keeps the version it started on" do
+      v1 = publish_definition!(@acme, "switched")
+      v2 = publish_definition!(@acme, "switched")
+      ChoosingLoader.choose("switched", {:ok, v1})
+      sub = subscribe!(@acme, "switched", %{process_key: "switched"})
+      event = TriggerTest.EventSource.append!(@acme)
+      sweep!(@acme)
+
+      ChoosingLoader.choose("switched", {:ok, v2})
+      redispatch!(event, sub, [])
+      redispatch!(event, sub, redrive: true)
+
+      assert [%{status: :started} = dispatch] = dispatches!(@acme, sub.id)
+      assert instance_ids!(@acme) == [dispatch.instance_id]
+      assert instance!(dispatch.instance_id).definition_id == v1.id
+    end
+
+    test "a start that failed has no version yet: the re-drive takes the one chosen then, once" do
+      v1 = publish_definition!(@acme, "late")
+      v2 = publish_definition!(@acme, "late")
+      ChoosingLoader.choose("late", {:error, :not_bound})
+      sub = subscribe!(@acme, "late", %{process_key: "late"})
+      event = TriggerTest.EventSource.append!(@acme)
+      sweep!(@acme)
+      assert instance_ids!(@acme) == []
+
+      ChoosingLoader.choose("late", {:ok, v1})
+      redispatch!(event, sub, redrive: true)
+      ChoosingLoader.choose("late", {:ok, v2})
+      redispatch!(event, sub, redrive: true)
+
+      assert [started] = Enum.filter(dispatches!(@acme, sub.id), &(&1.status == :started))
+      assert instance_ids!(@acme) == [started.instance_id]
+      assert instance!(started.instance_id).definition_id == v1.id
+    end
+  end
+
+  describe "a host that does not choose starts the tenant's latest published definition" do
+    test "no loader configured" do
+      ScopedEnv.Test.delete_env(:ash_bpmn, :definition_loader)
+      assert_starts_latest!()
+    end
+
+    test "a loader with no resolve/3" do
+      ScopedEnv.Test.put_env(:ash_bpmn, :definition_loader, LoadOnlyLoader)
+      assert_starts_latest!()
+    end
+
+    test "a loader that answers :default" do
+      ScopedEnv.Test.put_env(:ash_bpmn, :definition_loader, ChoosingLoader)
+      assert_starts_latest!()
+    end
+
+    test "and with nothing published the row is as it was, with no error text" do
+      ScopedEnv.Test.put_env(:ash_bpmn, :definition_loader, ChoosingLoader)
+      sub = subscribe!(@acme, "nothing", %{process_key: "never_published"})
+      TriggerTest.EventSource.append!(@acme)
+      sweep!(@acme)
+
+      assert [%{status: :failed, reason: :no_definition, error: nil}] =
+               dispatches!(@acme, sub.id)
+    end
+  end
+
   # ── Disabling ─────────────────────────────────────────────────────────
 
   describe "disabling" do
@@ -574,6 +787,44 @@ defmodule AshBpmn.TriggersRuntimeTest do
   def cron_tenants, do: [@acme]
 
   # ── Helpers ───────────────────────────────────────────────────────────
+
+  defp assert_starts_latest! do
+    _v1 = publish_definition!(@acme, "unchosen")
+    v2 = publish_definition!(@acme, "unchosen")
+    sub = subscribe!(@acme, "unchosen", %{process_key: "unchosen"})
+    TriggerTest.EventSource.append!(@acme)
+    sweep!(@acme)
+
+    assert [%{status: :started} = dispatch] = dispatches!(@acme, sub.id)
+    assert instance!(dispatch.instance_id).definition_id == v2.id
+  end
+
+  # The funnel again for an event it has already seen, as a replay or a re-drive runs it.
+  defp redispatch!(event, sub, opts) do
+    domain = AshBpmn.TenantTest.Domain
+
+    ctx = %{
+      scope: %Scope{tenant: @acme, actor: AshBpmn.SystemActor.sweep(), domain: domain},
+      tenant: @acme,
+      domain: domain,
+      resources: DomainResolver.resolve!("Elixir.AshBpmn.TenantTest.Domain"),
+      event_source: TriggerTest.EventSource
+    }
+
+    {:ok, :ok} =
+      AshBpmn.TestRepo.transaction(fn ->
+        AshBpmn.Triggers.Correlator.dispatch_event(event, [sub], ctx, opts)
+      end)
+  end
+
+  # Publishing a subscription asks the loader too, to check its subject's fields.
+  defp flush_asked do
+    receive do
+      {:asked, _key, _tenant} -> flush_asked()
+    after
+      0 -> :ok
+    end
+  end
 
   defp engine_scope(tenant), do: Scope.engine(%Scope{tenant: tenant})
 

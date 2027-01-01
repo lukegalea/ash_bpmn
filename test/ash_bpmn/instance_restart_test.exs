@@ -30,6 +30,38 @@ defmodule AshBpmn.InstanceRestartTest do
   alias AshBpmn.TenantTest.ProcessEvent, as: TenantProcessEvent
   alias AshBpmn.TenantTest.Token, as: TenantToken
 
+  # A host whose loader answers for a key with what the test put there, and whose baselines
+  # live in a tenant of their own.
+  defmodule ChoosingLoader do
+    @moduledoc false
+    @behaviour AshBpmn.DefinitionLoader
+
+    alias AshBpmn.DefinitionLoader.Default
+
+    def choose(answer), do: Process.put(__MODULE__, answer)
+    def baselines_in(tenant), do: Process.put({__MODULE__, :baselines}, tenant)
+
+    @impl true
+    def load(resource, id, instance, scope) do
+      case Default.load(resource, id, instance, scope) do
+        {:error, :not_found} ->
+          tenant = Process.get({__MODULE__, :baselines})
+          Default.load(resource, id, instance, %{scope | tenant: tenant})
+
+        found ->
+          found
+      end
+    end
+
+    @impl true
+    def resolve(_resource, _key, _scope) do
+      case Process.get(__MODULE__, :default) do
+        answer when is_function(answer, 0) -> answer.()
+        answer -> answer
+      end
+    end
+  end
+
   setup do
     AshBpmn.Test.Invoker.clear_calls()
     TestJobs.clear()
@@ -351,6 +383,50 @@ defmodule AshBpmn.InstanceRestartTest do
       assert successor.definition_id == v2.id
     end
 
+    test "the one the host's loader chooses, when it chooses one" do
+      {instance, _subject} = parked_on_payment!()
+      v2 = republish!(instance, ~s(resource="payment"), ~s(resource="settlement"))
+      _v3 = republish!(instance, ~s(resource="payment"), ~s(resource="refund"))
+      ScopedEnv.Test.put_env(:ash_bpmn, :definition_loader, ChoosingLoader)
+      ChoosingLoader.choose({:ok, v2})
+
+      {:ok, %{successor: successor}} = AshBpmn.restart_instance(instance)
+      assert successor.definition_id == v2.id
+    end
+
+    test "a baseline outside the tenant, for an instance that runs one" do
+      platform = Ecto.UUID.generate()
+      tenant = Ecto.UUID.generate()
+      ScopedEnv.Test.put_env(:ash_bpmn, :definition_loader, ChoosingLoader)
+      ChoosingLoader.baselines_in(platform)
+
+      key = unique_key()
+      instance = tenanted_timer_instance!(tenant, tenanted_timer_definition!(platform, key))
+      v2 = tenanted_timer_definition!(platform, key)
+      ChoosingLoader.choose({:ok, v2})
+
+      {:ok, %{successor: successor}} = AshBpmn.restart_instance(instance)
+      assert successor.definition_id == v2.id
+      assert successor.organization_id == tenant
+    end
+
+    test "a loader that refuses or raises is an error, and nothing is wound down" do
+      {instance, _subject} = parked_on_payment!()
+      republish_same!(instance)
+      ScopedEnv.Test.put_env(:ash_bpmn, :definition_loader, ChoosingLoader)
+
+      ChoosingLoader.choose({:error, :not_bound})
+      assert {:error, message} = AshBpmn.restart_instance(instance)
+      assert message =~ "refused to resolve process"
+
+      ChoosingLoader.choose(fn -> raise "the bindings are unreadable" end)
+      assert {:error, error} = AshBpmn.restart_instance(instance)
+      assert Exception.message(error) =~ "the bindings are unreadable"
+
+      assert reload(instance).status == :running
+      assert token_at(instance, "AwaitPayment").status == :waiting
+    end
+
     test "to_version pins the one that was actually classified" do
       # The option pairs with `AshBpmn.Migration.Classifier.classify/3`'s `:to_versions`, so
       # the version an operator classified is the version they restart onto -- rather than
@@ -455,7 +531,25 @@ defmodule AshBpmn.InstanceRestartTest do
   # catch rather than a message one: it parks with no correlator and no event source, so the
   # test asserts about the tenant rather than about the delivery machinery.
   defp tenanted_timer_instance!(tenant) do
-    key = unique_key()
+    tenanted_timer_instance!(tenant, tenanted_timer_definition!(tenant, unique_key()))
+  end
+
+  defp tenanted_timer_instance!(tenant, definition) do
+    {:ok, subject} =
+      AshBpmn.Test.Subject.create!(%{name: "restart", amount: 0, is_privileged: false})
+
+    {:ok, instance} =
+      AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
+        execution_context: :live,
+        definition: definition,
+        subject: subject,
+        tenant: tenant
+      )
+
+    instance
+  end
+
+  defp tenanted_timer_definition!(tenant, key) do
     scope = Scope.engine(%Scope{tenant: tenant})
 
     definition =
@@ -466,18 +560,7 @@ defmodule AshBpmn.InstanceRestartTest do
 
     if is_nil(definition.graph), do: raise("compile failed: #{inspect(definition.errors)}")
 
-    {:ok, subject} =
-      AshBpmn.Test.Subject.create!(%{name: "restart", amount: 0, is_privileged: false})
-
-    {:ok, instance} =
-      AshBpmn.start_instance(AshBpmn.TenantTest.Domain,
-        execution_context: :live,
-        definition: TenantDefinition.publish!(definition, scope),
-        subject: subject,
-        tenant: tenant
-      )
-
-    instance
+    TenantDefinition.publish!(definition, scope)
   end
 
   defp tenanted(resource, tenant, instance_id) do

@@ -102,12 +102,15 @@ defmodule AshBpmn.Migration.Restart do
       {:ok, %{superseded: old, successor: new, decision: record}} =
         AshBpmn.restart_instance(instance, actor: operator)
 
-  The target defaults to the latest published definition for the instance's own process key.
+  The target defaults to the definition a new instance of the process would start on now: what
+  the host's `c:AshBpmn.DefinitionLoader.resolve/3` answers for the instance's process key, or
+  the latest published one where the host does not answer.
   `:definition`, `:definition_id` and `:to_version` name one explicitly — `:to_version` being
   the one that pairs with `AshBpmn.Migration.Classifier.classify/3`'s `:to_versions`, so the
   version an operator classified is the version they restart onto.
   """
 
+  alias AshBpmn.DefinitionLoader
   alias AshBpmn.Migration.Classifier
   alias AshBpmn.Runtime.{DomainResolver, Step}
   alias AshBpmn.Scope
@@ -142,8 +145,8 @@ defmodule AshBpmn.Migration.Restart do
 
   ## Options
 
-    * `:definition` / `:definition_id` / `:to_version` — the target. Without one, the latest
-      published definition for the instance's own process key.
+    * `:definition` / `:definition_id` / `:to_version` — the target. Without one, what a
+      new instance of the same process key would start on now (`AshBpmn.DefinitionLoader`).
     * `:actor` — who is performing the restart. Recorded on the events it writes.
     * `:tenant` — defaults to the instance's own, which is the right answer whenever the
       caller loaded the instance in the first place.
@@ -212,7 +215,7 @@ defmodule AshBpmn.Migration.Restart do
         pinned_version(resources, instance, version, scope)
 
       true ->
-        latest_published(resources, instance, scope)
+        current_definition(resources, instance, scope)
     end
   end
 
@@ -231,9 +234,33 @@ defmodule AshBpmn.Migration.Restart do
     end
   end
 
-  defp latest_published(resources, instance, scope) do
+  # A start by key like any other, so the host's loader is asked as `AshBpmn.start_instance/2`
+  # asks it.
+  defp current_definition(resources, instance, scope) do
     key = definition_key!(resources, instance, scope)
 
+    case host_definition(resources, key, scope) do
+      {:ok, definition} ->
+        usable(definition)
+
+      :default ->
+        latest_published(resources, key, scope)
+
+      {:error, %{__exception__: true} = exception} ->
+        {:error, exception}
+
+      {:error, reason} ->
+        {:error, "the host refused to resolve process #{key}: #{inspect(reason)}"}
+    end
+  end
+
+  defp host_definition(resources, key, scope) do
+    DefinitionLoader.resolve(resources.definition, key, scope)
+  rescue
+    e -> {:error, e}
+  end
+
+  defp latest_published(resources, key, scope) do
     case resources.definition.latest_published!(key, Scope.engine(scope)) do
       [] ->
         {:error,
@@ -245,10 +272,9 @@ defmodule AshBpmn.Migration.Restart do
     end
   end
 
+  # Through the loader: the pinned definition may be a baseline outside the instance's tenant.
   defp definition_key!(resources, instance, scope) do
-    resources.definition
-    |> Ash.get!(instance.definition_id, Scope.engine(scope))
-    |> Map.fetch!(:key)
+    DefinitionLoader.load!(resources.definition, instance.definition_id, instance, scope).key
   end
 
   # A definition with no graph did not compile. `AshBpmn.StateExport.definition_entry/1`
