@@ -25,7 +25,10 @@ its service and send tasks' actions; in `:scenario`, `:eval` or `:shadow` a task
 answers from the `<ash:stub>` its process declares, or is refused, and so is a
 task whose instance has no context at all (`AshBpmn.ExecutionContext`).
 
-Starting an instance pins the latest published definition, creates the instance
+Starting an instance pins a definition: the one the host's
+`AshBpmn.DefinitionLoader` chooses for the key, or the latest published one when it
+does not choose. An event's start, a call activity's child and a restart with no
+target ask the same way. It then creates the instance
 row with one active token at the start node, and enqueues the first advance job.
 From there, every token transition is the same job:
 

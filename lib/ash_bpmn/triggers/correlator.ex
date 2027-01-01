@@ -26,8 +26,13 @@ defmodule AshBpmn.Triggers.Correlator do
     4. **Guard** — a FEEL boolean over the event context. In-process, no I/O.
     5. **Route** — a process key named directly, or a DMN decision chosen
        through the host's `AshBpmn.DecisionResolver`.
-    6. **Instantiate** — resolve the subject, resolve the definition, start the
-       instance.
+    6. **Instantiate** — resolve the definition, resolve the subject, start the
+       instance. Which definition a process key starts is the host's to say, through
+       `c:AshBpmn.DefinitionLoader.resolve/3`, exactly as for
+       `AshBpmn.start_instance/2` by key. Without an answer it is the latest published one in
+       the event's tenant. It is asked once per start, inside the event's transaction, and the
+       instance pins the answer, so a replay or a re-drive never moves a started event onto
+       another version.
 
   Almost every outcome writes an `AshBpmn.Resources.Dispatch` row, including
   the ones that did nothing — a dispatch that skipped is as much a fact as one
@@ -42,7 +47,8 @@ defmodule AshBpmn.Triggers.Correlator do
 
   A subscription whose guard cannot answer, whose decision errors, or whose
   process has no published definition records a `:failed` (or `:skipped`)
-  dispatch, and the cursor advances past it. A broken subscription must never
+  dispatch, and the cursor advances past it. So does one whose definition loader refuses or
+  raises: reason `:no_definition`, with what it said in `error`. A broken subscription must never
   wedge a tenant's event stream. `AshBpmn.Triggers.SweepWorker` wraps each
   event's funnel in its own transaction, so an *unexpected* exception costs one
   event's work, never the batch.
@@ -120,6 +126,7 @@ defmodule AshBpmn.Triggers.Correlator do
   require Logger
 
   alias AshBpmn.Config
+  alias AshBpmn.DefinitionLoader
   alias AshBpmn.ExecutionContext
   alias AshBpmn.Feel
   alias AshBpmn.Resources.Subscription.ResourceName
@@ -912,18 +919,22 @@ defmodule AshBpmn.Triggers.Correlator do
   end
 
   defp start_one(subscription, raw_ctx, feel_ctx, ctx, depth, target) do
-    case latest_definition(ctx.resources.definition, target.process_key, ctx.scope) do
-      [] ->
+    case definition_to_start(ctx.resources.definition, target.process_key, ctx.scope) do
+      {:ok, definition} ->
+        do_start_one(subscription, raw_ctx, feel_ctx, ctx, depth, target, definition)
+
+      {:error, error} ->
+        if error,
+          do: Logger.error("ash_bpmn trigger #{subscription.key}: nothing started: #{error}")
+
         record(subscription, raw_ctx, ctx,
           status: :failed,
           reason: :no_definition,
+          error: error && String.slice(error, 0, 2_000),
           process_key: target.process_key,
           decision_key: target.decision_key,
           depth: depth
         )
-
-      [definition | _] ->
-        do_start_one(subscription, raw_ctx, feel_ctx, ctx, depth, target, definition)
     end
   end
 
@@ -1028,8 +1039,35 @@ defmodule AshBpmn.Triggers.Correlator do
     end
   end
 
-  defp latest_definition(definition_resource, process_key, scope) do
-    definition_resource.latest_published!(process_key, AshBpmn.Scope.engine(scope))
+  # As `AshBpmn.start_instance/2` answers it for a start by key: the host's loader first, then
+  # the latest published definition in this scope. The error is the text the dispatch row
+  # carries, nil when nothing is published, which the reason already says.
+  defp definition_to_start(definition_resource, process_key, scope) do
+    with :default <- host_definition(definition_resource, process_key, scope) do
+      case definition_resource.latest_published!(process_key, AshBpmn.Scope.engine(scope)) do
+        [] -> {:error, nil}
+        [definition | _] -> {:ok, definition}
+      end
+    end
+  end
+
+  # Only the host's answer is rescued. One subscription's process the loader cannot resolve
+  # is that subscription's failure, and must not roll back what the event started for others.
+  # A database error is the exception: Postgres has aborted the event's transaction by then, so
+  # every subscription is recorded `:funnel_error`.
+  defp host_definition(definition_resource, process_key, scope) do
+    case DefinitionLoader.resolve(definition_resource, process_key, scope) do
+      {:ok, %{} = definition} ->
+        {:ok, definition}
+
+      :default ->
+        :default
+
+      {:error, reason} ->
+        {:error, "the host refused to resolve process #{process_key}: #{inspect(reason)}"}
+    end
+  rescue
+    e -> {:error, "the host could not resolve process #{process_key}: #{Exception.message(e)}"}
   end
 
   defp subject_id(subscription, feel_ctx) do
