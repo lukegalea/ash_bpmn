@@ -87,6 +87,16 @@ defmodule AshBpmn.Feel do
   tripped by scheduling noise costs correct evaluations without catching anything a generous
   one misses.
 
+  ## A `DateTime` is a FEEL date and time
+
+  The engine has a date-time type of its own, and does not relate it to an Elixir `DateTime`:
+  `subject.ends_at - date and time("…")` was `null`, and so was `=` between the two. So
+  `evaluate/3` hands the engine every `DateTime` in the context as a FEEL date and time with the
+  same offset, and turns a date and time with an offset in the result back into a `DateTime`:
+  the very one that went in when it is unchanged, and otherwise the same instant in UTC. As
+  for a literal, `time(subject.ends_at)` has an offset, so compare it with `time("17:00:00Z")`,
+  not `time("17:00:00")`. A `NaiveDateTime` is passed as it is.
+
   External functions are refused by the engine, which is also one of the DMN TCK cases it is
   known not to pass. The engine and the policy happen to agree, and that is worth stating
   because it means the refusal does not depend on us remembering to enforce it.
@@ -182,6 +192,7 @@ defmodule AshBpmn.Feel do
 
   def evaluate(source, context, opts) when is_binary(source) and is_map(context) do
     timeout = Keyword.get(opts, :timeout, @default_timeout_ms)
+    {context, originals} = to_engine(context, %{})
 
     task = Task.async(fn -> Boxic.FEEL.evaluate(source, context) end)
 
@@ -199,7 +210,7 @@ defmodule AshBpmn.Feel do
 
     case result || Task.shutdown(task, :brutal_kill) do
       {:ok, {:ok, value}} ->
-        {:ok, value}
+        {:ok, from_engine(value, originals)}
 
       # The engine reports an erroneous expression as an error value; FEEL semantics make that
       # a null result rather than a failure, and the caller decides what a null branch means.
@@ -219,6 +230,77 @@ defmodule AshBpmn.Feel do
              else: ""
            )}
     end
+  end
+
+  # `originals` maps each FEEL date and time made here to the `DateTime` it was made from, so
+  # one that comes back unchanged keeps its zone and precision.
+  defp to_engine(%DateTime{microsecond: {microsecond, precision}} = at, originals) do
+    scaled = div(at.second * 1_000_000 + microsecond, Integer.pow(10, 6 - precision))
+    zone = {:offset, at.utc_offset + at.std_offset}
+
+    {:ok, time} =
+      Boxic.FEEL.Time.new(at.hour, at.minute, Decimal.new(1, scaled, -precision), zone)
+
+    converted = Boxic.FEEL.DateTime.new(DateTime.to_date(at), time)
+    {converted, Map.put(originals, converted, at)}
+  end
+
+  defp to_engine(map, originals) when is_map(map) and not is_struct(map) do
+    {pairs, originals} =
+      Enum.map_reduce(map, originals, fn {key, value}, acc ->
+        {value, acc} = to_engine(value, acc)
+        {{key, value}, acc}
+      end)
+
+    {Map.new(pairs), originals}
+  end
+
+  defp to_engine(list, originals) when is_list(list),
+    do: Enum.map_reduce(list, originals, &to_engine/2)
+
+  defp to_engine(value, originals), do: {value, originals}
+
+  # A date and time with no offset names no instant, so it stays a FEEL value.
+  defp from_engine(%Boxic.FEEL.DateTime{} = value, originals) do
+    with :error <- Map.fetch(originals, value),
+         false <- value.time.zone == :floating,
+         {:ok, seconds} <- Boxic.FEEL.DateTime.instant_seconds(value) do
+      to_datetime(seconds, originals)
+    else
+      {:ok, original} -> original
+      _ -> value
+    end
+  end
+
+  defp from_engine(map, originals) when is_map(map) and not is_struct(map),
+    do: Map.new(map, fn {key, value} -> {key, from_engine(value, originals)} end)
+
+  defp from_engine(list, originals) when is_list(list),
+    do: Enum.map(list, &from_engine(&1, originals))
+
+  defp from_engine(value, _originals), do: value
+
+  # `seconds` counts from the start of year 0. The precision is that of the context's
+  # `DateTime`s, so that a second-precision subject plus a day is still one.
+  defp to_datetime(seconds, originals) do
+    microseconds =
+      seconds |> Decimal.mult(1_000_000) |> Decimal.round(0, :floor) |> Decimal.to_integer()
+
+    fraction = Integer.mod(microseconds, 1_000_000)
+
+    precision =
+      if fraction == 0,
+        do:
+          originals
+          |> Map.values()
+          |> Enum.map(&elem(&1.microsecond, 1))
+          |> Enum.max(&>=/2, fn -> 0 end),
+        else: 6
+
+    DateTime.from_gregorian_seconds(
+      Integer.floor_div(microseconds, 1_000_000),
+      {fraction, precision}
+    )
   end
 
   @doc """
