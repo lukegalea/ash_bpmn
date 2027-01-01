@@ -445,9 +445,11 @@ else.
     - a parallel join is strict, where the engine stops waiting for a branch that can
       no longer come, so an exclusive choice feeding a join is reported as a
       `deadlock` the engine would pass;
-    - nothing leads into a boundary event, so its path is not explored and a user
-      task behind one is reported unreachable: check such a diagram with
-      `--invariants deadlock`;
+    - a boundary event can fire whenever its activity holds a token; a
+      non-interrupting one fires once per token, also when its timer repeats, and a
+      path from one back to its own activity has no end, so the verdict is `bounded`;
+    - so a boundary that leads a branch away from a parallel join is reported as a
+      `deadlock` too, as an exclusive choice is;
     - an end event, even a terminate or error end, takes only its own token;
     - the search stops at the first deadlock, so a diagram that has one is `:unknown`
       to a check of `reachability` alone.

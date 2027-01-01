@@ -17,6 +17,11 @@ defmodule AshBpmn.Check do
   event absorbs. The start event is not fired; its outgoing flows seed the
   first marking.
 
+  A boundary event can fire whenever its activity holds a token, and emits on its
+  outgoing flow. An interrupting one takes the activity's token. A
+  non-interrupting one leaves it, and fires at most once per token, also when the
+  engine would repeat its timer.
+
   **Invariants**
 
     * `:deadlock` — a marking with tokens and no enabled node. The witness is
@@ -91,6 +96,7 @@ defmodule AshBpmn.Check do
       nodes: nodes,
       incoming: index_by(flows, "to"),
       outgoing: index_by(flows, "from"),
+      boundaries: graph["boundaries"] || %{},
       max_states: max_states,
       parent: %{},
       fired: MapSet.new(),
@@ -205,19 +211,46 @@ defmodule AshBpmn.Check do
   # The successor markings of `marking`, each tagged with the node whose firing
   # produced it.
   defp successors(marking, acc) do
-    for node <- enabled_nodes(marking, acc),
-        consumed <- consumed_sets(node, marking, acc),
-        emit <- emit_sets(node, acc),
-        reduce: [] do
-      out ->
-        next =
-          marking
-          |> then(fn m -> Enum.reduce(consumed, m, fn f, m -> take_token(m, f) end) end)
-          |> put_tokens(emit)
+    Enum.flat_map(enabled_nodes(marking, acc), fn node ->
+      completions(node, marking, acc) ++ boundary_firings(node, marking, acc)
+    end)
+  end
 
-        [{next, node} | out]
+  defp completions(node, marking, acc) do
+    for consumed <- consumed_sets(node, marking, acc), emit <- emit_sets(node, acc) do
+      next = Enum.reduce(consumed, marking, &consume(&2, node, &1, acc))
+      {put_tokens(next, emit), node}
     end
-    |> Enum.reverse()
+  end
+
+  defp boundary_firings(node, marking, acc) do
+    for boundary <- acc.boundaries[node] || [],
+        flow <- acc.incoming[node] || [],
+        left <- boundary_leaves(boundary, node, flow, marking, acc) do
+      {put_tokens(left, acc.outgoing[boundary] || []), boundary}
+    end
+  end
+
+  # What `boundary` leaves of `marking` when it fires for a token on `flow`: none
+  # when it cannot. A non-interrupting one leaves the token where it is, so the
+  # marking counts the tokens it has fired for, under `{:fired, boundary, flow}`.
+  # Without that it would fire for ever.
+  defp boundary_leaves(boundary, node, flow, marking, acc) do
+    tokens = Map.get(marking, flow, 0)
+    fired = {:fired, boundary, flow}
+
+    cond do
+      tokens == 0 -> []
+      acc.nodes[boundary]["interrupting"] != false -> [consume(marking, node, flow, acc)]
+      Map.get(marking, fired, 0) < tokens -> [put_tokens(marking, [fired])]
+      true -> []
+    end
+  end
+
+  # Takes a token of `node` off `flow`, with what is recorded of its boundaries.
+  defp consume(marking, node, flow, acc) do
+    fired = for boundary <- acc.boundaries[node] || [], do: {:fired, boundary, flow}
+    Enum.reduce([flow | fired], marking, &take_token(&2, &1))
   end
 
   defp consumed_sets(node, marking, acc) do
