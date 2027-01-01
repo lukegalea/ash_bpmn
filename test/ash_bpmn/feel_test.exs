@@ -201,6 +201,33 @@ defmodule AshBpmn.FeelTest do
       assert {:ok, ^toronto} = at("subject.ends_at", toronto)
     end
 
+    test "one the engine cannot represent is an error to read and no concern to the rest" do
+      leap = %{@at | second: 60}
+
+      far = %{
+        @at
+        | time_zone: "Etc/GMT-15",
+          zone_abbr: "+15",
+          utc_offset: 54_000
+      }
+
+      for value <- [leap, far],
+          source <- [
+            "subject.ends_at",
+            "subject.ends_at > #{@day_before}",
+            ~s|get value(subject, "ends_at")|
+          ] do
+        assert {:error, reason} = at(source, value)
+        assert reason =~ "ends_at"
+        assert {:error, ^reason} = at(source, [value])
+        assert {:ok, two} = at("1 + 1", value)
+        assert Decimal.equal?(two, Decimal.new(2))
+      end
+
+      context = %{"subject" => %{"ends_at" => leap, "name" => "x"}}
+      assert {:ok, true} = Feel.evaluate(~s|subject.name = "x"|, context)
+    end
+
     test "a literal with no offset is still not a DateTime" do
       assert {:ok, %Boxic.FEEL.DateTime{}} = at(~s|date and time("2026-01-02T00:00:00")|)
     end

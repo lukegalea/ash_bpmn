@@ -97,6 +97,9 @@ defmodule AshBpmn.Feel do
   for a literal, `time(subject.ends_at)` has an offset, so compare it with `time("17:00:00Z")`,
   not `time("17:00:00")`. A `NaiveDateTime` is passed as it is.
 
+  The engine has no leap second, and no offset over 14 hours. An expression that names the
+  field that holds such a `DateTime` gets `{:error, reason}`; for any other it does not matter.
+
   External functions are refused by the engine, which is also one of the DMN TCK cases it is
   known not to pass. The engine and the policy happen to agree, and that is worth stating
   because it means the refusal does not depend on us remembering to enforce it.
@@ -191,9 +194,20 @@ defmodule AshBpmn.Feel do
   def evaluate(%{"text" => source}, context, opts), do: evaluate(source, context, opts)
 
   def evaluate(source, context, opts) when is_binary(source) and is_map(context) do
-    timeout = Keyword.get(opts, :timeout, @default_timeout_ms)
-    {context, originals} = to_engine(context, %{})
+    {context, {originals, refused}} = to_engine(context, nil, {%{}, MapSet.new()})
 
+    case named(source, refused) do
+      nil ->
+        run(source, context, originals, Keyword.get(opts, :timeout, @default_timeout_ms))
+
+      key ->
+        {:error,
+         "the date-time under #{inspect(key)} has a leap second or an offset over " <>
+           "14 hours, which FEEL cannot represent"}
+    end
+  end
+
+  defp run(source, context, originals, timeout) do
     task = Task.async(fn -> Boxic.FEEL.evaluate(source, context) end)
 
     result = Task.yield(task, timeout)
@@ -233,32 +247,53 @@ defmodule AshBpmn.Feel do
   end
 
   # `originals` maps each FEEL date and time made here to the `DateTime` it was made from, so
-  # one that comes back unchanged keeps its zone and precision.
-  defp to_engine(%DateTime{microsecond: {microsecond, precision}} = at, originals) do
+  # one that comes back unchanged keeps its zone and precision. A `DateTime` the engine cannot
+  # represent stays as it is, and `refused` holds the key it is under.
+  defp to_engine(%DateTime{microsecond: {microsecond, precision}} = at, key, {originals, refused}) do
     scaled = div(at.second * 1_000_000 + microsecond, Integer.pow(10, 6 - precision))
     zone = {:offset, at.utc_offset + at.std_offset}
 
-    {:ok, time} =
-      Boxic.FEEL.Time.new(at.hour, at.minute, Decimal.new(1, scaled, -precision), zone)
+    case Boxic.FEEL.Time.new(at.hour, at.minute, Decimal.new(1, scaled, -precision), zone) do
+      {:ok, time} ->
+        converted = Boxic.FEEL.DateTime.new(DateTime.to_date(at), time)
+        {converted, {Map.put(originals, converted, at), refused}}
 
-    converted = Boxic.FEEL.DateTime.new(DateTime.to_date(at), time)
-    {converted, Map.put(originals, converted, at)}
+      :error ->
+        {at, {originals, MapSet.put(refused, key)}}
+    end
   end
 
-  defp to_engine(map, originals) when is_map(map) and not is_struct(map) do
-    {pairs, originals} =
-      Enum.map_reduce(map, originals, fn {key, value}, acc ->
-        {value, acc} = to_engine(value, acc)
+  defp to_engine(map, _key, acc) when is_map(map) and not is_struct(map) do
+    {pairs, acc} =
+      Enum.map_reduce(map, acc, fn {key, value}, acc ->
+        {value, acc} = to_engine(value, key, acc)
         {{key, value}, acc}
       end)
 
-    {Map.new(pairs), originals}
+    {Map.new(pairs), acc}
   end
 
-  defp to_engine(list, originals) when is_list(list),
-    do: Enum.map_reduce(list, originals, &to_engine/2)
+  # An element of a list is read under the list's own key.
+  defp to_engine(list, key, acc) when is_list(list),
+    do: Enum.map_reduce(list, acc, &to_engine(&1, key, &2))
 
-  defp to_engine(value, originals), do: {value, originals}
+  defp to_engine(value, _key, acc), do: {value, acc}
+
+  # The first of the refused keys that the expression names: as a variable, a path step or a
+  # string, which is what `get value` takes. A source that does not parse names none.
+  defp named(source, refused) do
+    with false <- Enum.empty?(refused),
+         {:ok, ast} <- Boxic.FEEL.parse(source) do
+      ast |> names() |> Enum.find(&MapSet.member?(refused, &1))
+    else
+      _ -> nil
+    end
+  end
+
+  defp names(name) when is_binary(name), do: [name]
+  defp names(node) when is_tuple(node), do: node |> Tuple.to_list() |> names()
+  defp names(nodes) when is_list(nodes), do: Enum.flat_map(nodes, &names/1)
+  defp names(_other), do: []
 
   # A date and time with no offset names no instant, so it stays a FEEL value.
   defp from_engine(%Boxic.FEEL.DateTime{} = value, originals) do
