@@ -93,6 +93,12 @@ else.
    timeout (a backtracking regex in `matches()` does not yield), and a timed-out
    condition is an error, never "branch not taken" — so a gateway whose condition
    cannot finish refuses to route rather than routing somewhere else.
+   A `DateTime` in the context is a FEEL date and time with its offset, so it compares
+   with and subtracts from `date and time("…")`, and `time(subject.ends_at)` has an
+   offset too: compare it with `time("17:00:00Z")`. A date and time with an offset in a
+   result is a `DateTime`. A `NaiveDateTime` is passed to the engine as it is. The engine
+   has no leap second or offset over 14 hours: naming a field that holds one is
+   `{:error, reason}`.
 10. **A business rule task asks; it never decides.** `businessRuleTask` resolves to
     the host's `AshBpmn.DecisionResolver`, the third seam beside `ActionInvoker` and
     `AssignmentResolver`. The graph carries a decision *reference*, declared FEEL

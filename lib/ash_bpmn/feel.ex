@@ -87,6 +87,19 @@ defmodule AshBpmn.Feel do
   tripped by scheduling noise costs correct evaluations without catching anything a generous
   one misses.
 
+  ## A `DateTime` is a FEEL date and time
+
+  The engine has a date-time type of its own, and does not relate it to an Elixir `DateTime`:
+  `subject.ends_at - date and time("…")` was `null`, and so was `=` between the two. So
+  `evaluate/3` hands the engine every `DateTime` in the context as a FEEL date and time with the
+  same offset, and turns a date and time with an offset in the result back into a `DateTime`:
+  the very one that went in when it is unchanged, and otherwise the same instant in UTC. As
+  for a literal, `time(subject.ends_at)` has an offset, so compare it with `time("17:00:00Z")`,
+  not `time("17:00:00")`. A `NaiveDateTime` is passed as it is.
+
+  The engine has no leap second, and no offset over 14 hours. An expression that names the
+  field that holds such a `DateTime` gets `{:error, reason}`; for any other it does not matter.
+
   External functions are refused by the engine, which is also one of the DMN TCK cases it is
   known not to pass. The engine and the policy happen to agree, and that is worth stating
   because it means the refusal does not depend on us remembering to enforce it.
@@ -181,8 +194,20 @@ defmodule AshBpmn.Feel do
   def evaluate(%{"text" => source}, context, opts), do: evaluate(source, context, opts)
 
   def evaluate(source, context, opts) when is_binary(source) and is_map(context) do
-    timeout = Keyword.get(opts, :timeout, @default_timeout_ms)
+    {context, {originals, refused}} = to_engine(context, nil, {%{}, MapSet.new()})
 
+    case named(source, refused) do
+      nil ->
+        run(source, context, originals, Keyword.get(opts, :timeout, @default_timeout_ms))
+
+      key ->
+        {:error,
+         "the date-time under #{inspect(key)} has a leap second or an offset over " <>
+           "14 hours, which FEEL cannot represent"}
+    end
+  end
+
+  defp run(source, context, originals, timeout) do
     task = Task.async(fn -> Boxic.FEEL.evaluate(source, context) end)
 
     result = Task.yield(task, timeout)
@@ -199,7 +224,7 @@ defmodule AshBpmn.Feel do
 
     case result || Task.shutdown(task, :brutal_kill) do
       {:ok, {:ok, value}} ->
-        {:ok, value}
+        {:ok, from_engine(value, originals)}
 
       # The engine reports an erroneous expression as an error value; FEEL semantics make that
       # a null result rather than a failure, and the caller decides what a null branch means.
@@ -219,6 +244,98 @@ defmodule AshBpmn.Feel do
              else: ""
            )}
     end
+  end
+
+  # `originals` maps each FEEL date and time made here to the `DateTime` it was made from, so
+  # one that comes back unchanged keeps its zone and precision. A `DateTime` the engine cannot
+  # represent stays as it is, and `refused` holds the key it is under.
+  defp to_engine(%DateTime{microsecond: {microsecond, precision}} = at, key, {originals, refused}) do
+    scaled = div(at.second * 1_000_000 + microsecond, Integer.pow(10, 6 - precision))
+    zone = {:offset, at.utc_offset + at.std_offset}
+
+    case Boxic.FEEL.Time.new(at.hour, at.minute, Decimal.new(1, scaled, -precision), zone) do
+      {:ok, time} ->
+        converted = Boxic.FEEL.DateTime.new(DateTime.to_date(at), time)
+        {converted, {Map.put(originals, converted, at), refused}}
+
+      :error ->
+        {at, {originals, MapSet.put(refused, key)}}
+    end
+  end
+
+  defp to_engine(map, _key, acc) when is_map(map) and not is_struct(map) do
+    {pairs, acc} =
+      Enum.map_reduce(map, acc, fn {key, value}, acc ->
+        {value, acc} = to_engine(value, key, acc)
+        {{key, value}, acc}
+      end)
+
+    {Map.new(pairs), acc}
+  end
+
+  # An element of a list is read under the list's own key.
+  defp to_engine(list, key, acc) when is_list(list),
+    do: Enum.map_reduce(list, acc, &to_engine(&1, key, &2))
+
+  defp to_engine(value, _key, acc), do: {value, acc}
+
+  # The first of the refused keys that the expression names: as a variable, a path step or a
+  # string, which is what `get value` takes. A source that does not parse names none.
+  defp named(source, refused) do
+    with false <- Enum.empty?(refused),
+         {:ok, ast} <- Boxic.FEEL.parse(source) do
+      ast |> names() |> Enum.find(&MapSet.member?(refused, &1))
+    else
+      _ -> nil
+    end
+  end
+
+  defp names(name) when is_binary(name), do: [name]
+  defp names(node) when is_tuple(node), do: node |> Tuple.to_list() |> names()
+  defp names(nodes) when is_list(nodes), do: Enum.flat_map(nodes, &names/1)
+  defp names(_other), do: []
+
+  # A date and time with no offset names no instant, so it stays a FEEL value.
+  defp from_engine(%Boxic.FEEL.DateTime{} = value, originals) do
+    with :error <- Map.fetch(originals, value),
+         false <- value.time.zone == :floating,
+         {:ok, seconds} <- Boxic.FEEL.DateTime.instant_seconds(value) do
+      to_datetime(seconds, originals)
+    else
+      {:ok, original} -> original
+      _ -> value
+    end
+  end
+
+  defp from_engine(map, originals) when is_map(map) and not is_struct(map),
+    do: Map.new(map, fn {key, value} -> {key, from_engine(value, originals)} end)
+
+  defp from_engine(list, originals) when is_list(list),
+    do: Enum.map(list, &from_engine(&1, originals))
+
+  defp from_engine(value, _originals), do: value
+
+  # `seconds` counts from the start of year 0. The precision is that of the context's
+  # `DateTime`s, so that a second-precision subject plus a day is still one.
+  defp to_datetime(seconds, originals) do
+    microseconds =
+      seconds |> Decimal.mult(1_000_000) |> Decimal.round(0, :floor) |> Decimal.to_integer()
+
+    fraction = Integer.mod(microseconds, 1_000_000)
+
+    precision =
+      if fraction == 0,
+        do:
+          originals
+          |> Map.values()
+          |> Enum.map(&elem(&1.microsecond, 1))
+          |> Enum.max(&>=/2, fn -> 0 end),
+        else: 6
+
+    DateTime.from_gregorian_seconds(
+      Integer.floor_div(microseconds, 1_000_000),
+      {fraction, precision}
+    )
   end
 
   @doc """
