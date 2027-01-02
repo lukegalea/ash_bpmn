@@ -748,11 +748,25 @@ defmodule AshBpmn.Runtime.TimerWorker do
   # escalation with nothing written. A retry of the same key finds its `:task_escalated` (or
   # `:escalation_reached_nobody`) already written and reuses it, so a replayed firing adds one
   # set of rows, not two.
+  #
+  # The task's row is locked first. A standalone task has no instance whose lock would put two
+  # escalations of it one after the other, and each would then write a candidate's bases from
+  # a read that lacks the other's.
   defp escalate_step(resources, task_id, principals, timer, scope, args) do
+    lock_task(resources, task_id, scope)
+
     case current(resources, task_id, args, scope) do
       :over -> :over
       {:ok, task} -> escalate_current(resources, task, principals, timer, scope, args)
     end
+  end
+
+  defp lock_task(resources, task_id, scope) do
+    resources.human_task
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id == ^task_id)
+    |> Ash.Query.lock(:for_update)
+    |> Ash.read_one!(Scope.engine(scope))
   end
 
   defp escalate_current(resources, task, principals, timer, scope, args) do
