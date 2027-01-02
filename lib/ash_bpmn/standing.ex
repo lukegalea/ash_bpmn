@@ -12,13 +12,24 @@ defmodule AshBpmn.Standing do
 
   require Ash.Query
 
-  alias AshBpmn.{Candidacy, Config, DefinitionLoader, Scope}
+  alias AshBpmn.{
+    Candidacy,
+    CandidateUnchecked,
+    Config,
+    DefinitionLoader,
+    Scope,
+    Subject,
+    SubjectUnreadable
+  }
+
+  alias AshBpmn.Runtime.Decisions
 
   @type act :: :claim | :complete | :delegate | :receive
 
   @doc """
   Returns `:ok` when the host says `principal` still qualifies, or when it does not implement
-  the callback. Raises `ArgumentError` for any other answer, an error or a raise included.
+  the callback. Raises `ArgumentError` when the host refuses them, and
+  `AshBpmn.CandidateUnchecked` when the question got no answer.
   """
   @spec ensure!(map(), map(), Candidacy.principals(), map(), act(), Scope.t()) :: :ok
   def ensure!(resources, task, principals, principal, act, scope) do
@@ -39,27 +50,37 @@ defmodule AshBpmn.Standing do
         {:refused, why} ->
           raise ArgumentError,
                 "#{principal.type} #{principal.id} no longer qualifies for task #{task.id}: #{why}"
+
+        {:unchecked, reason} ->
+          raise CandidateUnchecked, principal: principal, task_id: task.id, reason: reason
       end
     else
       :ok
     end
+  rescue
+    # Nobody was asked: a refusal would say something about the person that is not known.
+    e in SubjectUnreadable ->
+      reraise CandidateUnchecked,
+              [principal: principal, task_id: task.id, reason: e],
+              __STACKTRACE__
   end
 
   # Wraps the host's callback and nothing else.
   defp ask(resolver, candidacy, ctx) do
     case resolver.still_candidate(candidacy, ctx) do
       :ok -> :ok
+      # What a host's own read returns when it fails, handed on: no answer about the person.
+      {:error, %{__exception__: true} = exception} -> {:unchecked, exception}
       {:error, reason} -> {:refused, words(reason)}
-      other -> {:refused, "still_candidate/2 answered #{inspect(other, limit: 5)}, not :ok"}
+      other -> {:unchecked, {:answer, other}}
     end
   rescue
-    exception -> {:refused, "still_candidate/2 raised: #{Exception.message(exception)}"}
+    exception -> {:unchecked, exception}
   catch
-    kind, value -> {:refused, "still_candidate/2 ended by #{kind}: #{inspect(value, limit: 5)}"}
+    kind, value -> {:unchecked, {kind, value}}
   end
 
   defp words(reason) when is_binary(reason), do: reason
-  defp words(%{__exception__: true} = exception), do: Exception.message(exception)
   defp words(reason), do: inspect(reason, limit: 5)
 
   defp candidates(resources, task, principals, scope) do
@@ -104,8 +125,18 @@ defmodule AshBpmn.Standing do
     fn principal -> if principal in escalated, do: :escalation, else: created end
   end
 
-  defp context(_resources, %{instance_id: nil}, scope),
-    do: %{tenant: scope.tenant, instance: nil, candidate_specs: nil, routing: %{}}
+  # `:subject`, `:decisions`, `:tenant`, `:instance` and `:routing` are under the keys
+  # `candidates/2` gets them by, so a host can resolve the clauses again with this context.
+  defp context(_resources, %{instance_id: nil} = task, scope) do
+    %{
+      tenant: scope.tenant,
+      instance: nil,
+      subject: subject(task, scope, []),
+      decisions: %{},
+      candidate_specs: nil,
+      routing: %{}
+    }
+  end
 
   defp context(resources, task, scope) do
     instance = by_id!(resources.instance, task.instance_id, scope)
@@ -113,14 +144,26 @@ defmodule AshBpmn.Standing do
     definition =
       DefinitionLoader.load!(resources.definition, instance.definition_id, instance, scope)
 
+    node = get_in(definition.graph, ["nodes", task.node_id]) || %{}
     token = task.token_id && by_id!(resources.token, task.token_id, scope)
 
     %{
       tenant: scope.tenant,
       instance: instance,
-      candidate_specs: get_in(definition.graph, ["nodes", task.node_id, "candidates"]) || [],
+      subject: subject(instance, scope, node["load"] || []),
+      decisions: Decisions.by_node(resources, instance.id, scope),
+      candidate_specs: node["candidates"] || [],
       routing: (token && token.routing) || %{}
     }
+  end
+
+  # A type that names no module never had a record to read, and a later attempt finds none
+  # either: nil, as for a record that is gone.
+  defp subject(record, scope, load) do
+    Subject.load(record, scope, load)
+  rescue
+    e in SubjectUnreadable ->
+      if e.reason == :no_such_module, do: nil, else: reraise(e, __STACKTRACE__)
   end
 
   defp by_id!(resource, id, scope) do

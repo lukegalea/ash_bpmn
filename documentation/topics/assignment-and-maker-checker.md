@@ -179,6 +179,7 @@ def still_candidate(%{principal: %{id: id}, candidates: candidates}, ctx) do
         %{"kind" => "user"} -> true
         # Reads the assignment `FOR SHARE`, so it cannot end before the act commits.
         %{"kind" => "role", "role" => role} -> MyApp.Roles.holds_locked?(id, role, ctx.tenant)
+        _ -> false
       end)
     end)
 
@@ -186,22 +187,40 @@ def still_candidate(%{principal: %{id: id}, candidates: candidates}, ctx) do
 end
 ```
 
-Only `:ok` lets the act through. An error, a raise and any other term refuse it
-with an `ArgumentError` that carries the reason, and nothing is written. A
-resolver without the callback is not asked.
+Only `:ok` lets the act through. `{:error, reason}` refuses it with an
+`ArgumentError` that carries the reason, and nothing is written. A callback that
+fails (it raises, exits, or returns an exception or an undeclared term) says
+nothing about the person: nothing is written either, and the act returns
+`AshBpmn.CandidateUnchecked`, "could not be checked; try again", with the error
+in its `:reason`. A resolver without the callback is not asked.
 
 The question is put inside the act's transaction, after the engine's locks, so
 the answer and the write commit together. Read the rows your answer rests on
-with a share lock. Keep an action that ends such a row from acting on a task
-in the same transaction, or the two can deadlock.
+with a share lock.
+
+Everything that takes those locks has to take them in one order, or Postgres
+ends one of two transactions that meet (`40P01`). If you configured a
+`:host_lock` (`AshBpmn.LockOrder`), it comes first, then the engine's rows, then
+yours. So an action that ends an assignment takes the host lock before it writes
+the row, and does not act on a task in the same transaction.
+
+Keep the callback quick: a few indexed reads, and no call to another service. It
+runs while the act holds the instance's lock and your host lock, and everybody
+else who writes in the tenant waits for it.
+
+A candidate can rest on several things: two clauses that name one person, or an
+escalation that names somebody who is a candidate already. The row keeps the
+basis of each, and any one that still holds is enough.
 
 `basis` is nil on rows written before you gave one, and the engine does not
 fill it in. Each candidate also has a `:source` (`:clause`, `:fallback` or
-`:escalation`), and the context has the step's `:candidate_specs` and the
-token's `:routing`, so you can resolve an old row's clause again, or answer
-`:ok` and let the tasks that were already running finish as they began. The
-example above refuses a row without a basis. `AshBpmn.AssignmentResolver`
-lists everything the callback is given.
+`:escalation`), and the context has the step's `:candidate_specs` beside what
+`candidates/2` got (`:subject`, `:decisions`, `:routing`, `:tenant`,
+`:instance`). So you can resolve an old row's clauses again with
+`candidates(ctx.candidate_specs, ctx)`, or answer `:ok` and let the tasks that
+were already running finish as they began. The example above refuses a row
+without a basis, and that includes a `TaskCandidate` row you write by hand: give
+it one. `AshBpmn.AssignmentResolver` lists everything the callback is given.
 
 `:awaiting_actor` still reads the rows alone: a board can show a task whose
 claim is then refused. Show the message.
@@ -212,11 +231,15 @@ The engine leaves it as it is, open or claimed. It does not guess a new
 assignee, and it does not cancel the task. Its timers keep running, so an
 escalation still adds people and an expiry still ends it. To move it on:
 
+- `AshBpmn.still_candidate/3` asks the same question without acting, so a page can
+  say that whoever holds a task can no longer finish it.
 - `AshBpmn.release_task/2` opens a claimed task again, without asking its
   holder, and records a `:task_released` event with who held it, who released
   it and the `reason:`. It does not check who may release: call it from an
   action of yours that only those who may reassign work can run.
-- Write a `TaskCandidate` row for somebody who does qualify.
+- Write a `TaskCandidate` row, with a basis, for somebody who does qualify. The
+  rows are written when the task is created, so somebody given the role later is
+  on none.
 - `AshBpmn.withdraw_task/2` ends a standalone task, and
   `AshBpmn.cancel_instance/2` a process.
 

@@ -31,6 +31,7 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   alias AshBpmn.Resources.Token
 
   alias AshBpmn.Runtime.{
+    Decisions,
     DomainResolver,
     GiveUp,
     Interpreter,
@@ -699,25 +700,11 @@ defmodule AshBpmn.Runtime.AdvanceWorker do
   defp load_subject(instance, scope, load),
     do: AshBpmn.Subject.load(instance, scope, load || [])
 
-  # Who decided each completed task in this instance, keyed by node id, for the resolver a user
-  # task's candidates and exclusions are resolved by: `<ash:exclusion who="decided_by:Review_1"/>`
-  # is answered from it, so a second review can leave out whoever made the first. Read here, once,
-  # when the task is created -- never in a policy -- and only for a user task, the one node that
-  # asks. A node decided more than once (a loop) answers with its latest decision.
-  defp with_decisions(ctx, resources, %{"type" => "userTask"}, scope) do
-    decisions =
-      resources.human_task
-      |> Ash.Query.for_read(:read)
-      |> Ash.Query.filter(instance_id == ^ctx.instance.id and status == :completed)
-      |> Ash.Query.sort(updated_at: :asc, id: :asc)
-      |> Ash.read!(Scope.engine(scope))
-      |> Map.new(fn task ->
-        {task.node_id,
-         %{task_id: task.id, decided_by_id: task.decided_by_id, outcome: task.outcome}}
-      end)
-
-    Map.put(ctx, :decisions, decisions)
-  end
+  # Who decided each completed task in this instance, for the resolver a user task's candidates
+  # and exclusions are resolved by. Read here, once, when the task is created -- never in a
+  # policy -- and only for a user task, the one node that asks.
+  defp with_decisions(ctx, resources, %{"type" => "userTask"}, scope),
+    do: Map.put(ctx, :decisions, Decisions.by_node(resources, ctx.instance.id, scope))
 
   defp with_decisions(ctx, _resources, _node, _scope), do: Map.put(ctx, :decisions, %{})
 

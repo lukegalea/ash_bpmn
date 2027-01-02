@@ -782,8 +782,8 @@ defmodule AshBpmn.Runtime.TimerWorker do
 
       :reached_nobody
     else
-      existing = Notices.candidates(resources, task, scope)
-      added = Enum.reject(remaining, &(&1 in existing))
+      existing = candidate_rows(resources, task, scope)
+      added = Enum.reject(remaining, &is_map_key(existing, &1))
 
       # In the task's tenant, whatever the job carried: a candidate row in another tenant
       # would be a person who cannot see the task they were given.
@@ -798,6 +798,8 @@ defmodule AshBpmn.Runtime.TimerWorker do
         )
       end)
 
+      renamed = add_bases(resources, rows, remaining, existing, tenant_scope)
+
       # On a claimed task the people added cannot act until the holder delegates to one of
       # them: escalation never takes a task from whoever holds it (DESIGN.md §11.6). The event
       # names the holder, so a reader does not take the escalation for a transfer.
@@ -807,6 +809,7 @@ defmodule AshBpmn.Runtime.TimerWorker do
         "held_by" => held_by(task),
         "added" => Enum.map(added, &principal_data/1),
         "already_candidates" => Enum.map(remaining -- added, & &1.id),
+        "basis_added" => renamed,
         "refused" => Enum.map(refused, & &1.id)
       })
 
@@ -826,6 +829,29 @@ defmodule AshBpmn.Runtime.TimerWorker do
 
       {:added, task, added}
     end
+  end
+
+  # Somebody the escalation names who is a candidate already keeps their row, and the row keeps
+  # what the escalation rests on beside what it had: what named them first may have ended since.
+  # Returns the ids whose row gained something.
+  defp add_bases(resources, rows, remaining, existing, scope) do
+    for attrs <- rows,
+        principal = %{type: attrs.principal_type, id: attrs.principal_id},
+        principal in remaining,
+        row = existing[principal],
+        basis = AshBpmn.AssignmentResolver.merge_basis([row.basis, attrs.basis]),
+        basis != row.basis do
+      resources.task_candidate.add_basis!(row, %{basis: basis}, Scope.engine(scope))
+      principal.id
+    end
+  end
+
+  defp candidate_rows(resources, task, scope) do
+    resources.task_candidate
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(task_id == ^task.id)
+    |> Ash.read!(Scope.engine(scope))
+    |> Map.new(&{%{type: &1.principal_type, id: &1.principal_id}, &1})
   end
 
   defp record_reached_nobody(resources, task, timer, scope, args, extra) do
@@ -853,7 +879,7 @@ defmodule AshBpmn.Runtime.TimerWorker do
   defp invoke_escalation(resolver, task, ctx) do
     case resolver.escalate(task, ctx) do
       {:ok, principals} when is_list(principals) ->
-        if Enum.all?(principals, &principal?/1) do
+        if Enum.all?(principals, &AshBpmn.AssignmentResolver.principal?/1) do
           {:ok, principals}
         else
           {:failed,
@@ -880,12 +906,6 @@ defmodule AshBpmn.Runtime.TimerWorker do
        do: %{"type" => to_string(type), "id" => id}
 
   defp held_by(_task), do: nil
-
-  defp principal?(%{type: type, id: id} = principal)
-       when type in [:user, :team] and is_binary(id),
-       do: principal |> Map.get(:basis) |> List.wrap() |> Enum.all?(&is_map/1)
-
-  defp principal?(_), do: false
 
   defp principal_data(%{type: type, id: id}), do: %{"type" => to_string(type), "id" => id}
 

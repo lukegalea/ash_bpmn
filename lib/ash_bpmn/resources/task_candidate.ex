@@ -6,7 +6,9 @@ defmodule AshBpmn.Resources.TaskCandidate do
   Resource macro for materialized task candidates.
 
   Represents the set of principals eligible to claim a human task.  Candidacy
-  is a set (no update action — create or destroy).
+  is a set: a row is created or destroyed, and who it names never changes. Its
+  `basis` can gain an entry (`:add_basis`, which only the engine runs) when an
+  escalation names somebody who is a candidate already.
 
   ## Required options
 
@@ -87,9 +89,9 @@ defmodule AshBpmn.Resources.TaskCandidate do
         end
 
         # What made this principal a candidate, as the host's resolver said it: one map for
-        # each answer that named them. Opaque to the engine, which hands it back to
-        # `still_candidate/2`. Nil when the resolver gave none, and on rows written before
-        # the attribute existed.
+        # each answer that named them, an empty one for an answer that gave none. Opaque to
+        # the engine, which hands it back to `still_candidate/2`. Nil when no answer gave one,
+        # and on rows written before the attribute existed.
         attribute :basis, {:array, :map} do
           public? true
         end
@@ -125,6 +127,15 @@ defmodule AshBpmn.Resources.TaskCandidate do
           accept [:task_id, :principal_type, :principal_id, :basis]
         end
 
+        # Engine only, like the task's own `:release`: what a row says it rests on is what the
+        # host decides an act by.
+        update :add_basis do
+          accept [:basis]
+          require_atomic? false
+
+          validate AshBpmn.Resources.HumanTask.EngineOnly
+        end
+
         destroy :destroy do
           primary? true
         end
@@ -132,6 +143,7 @@ defmodule AshBpmn.Resources.TaskCandidate do
 
       code_interface do
         define :create, action: :create
+        define :add_basis, action: :add_basis
         define :destroy, action: :destroy
       end
     end

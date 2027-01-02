@@ -101,7 +101,12 @@ defmodule AshBpmn.ReleaseTaskTest do
     {task, [holder, _other]} = task!()
     {:ok, _} = AshBpmn.claim_task(task, actor: holder)
 
-    assert {:error, %KeyError{key: :reason}} = AshBpmn.release_task(task, actor: holder)
+    for opts <- [[], [reason: nil], [reason: ""], [reason: " \n"], [reason: :away]] do
+      assert {:error, %ArgumentError{message: message}} =
+               AshBpmn.release_task(task, [actor: holder] ++ opts)
+
+      assert message =~ "needs a :reason"
+    end
 
     FaultInjection.fail_event!(:task_released)
     assert {:error, _} = AshBpmn.release_task(task, reason: "away")

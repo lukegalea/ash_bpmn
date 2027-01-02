@@ -149,50 +149,60 @@ defmodule AshBpmn.StillCandidateTest do
   end
 
   describe "the answer" do
-    for {name, answer, words} <- [
-          {"an error", {:error, :directory_unavailable}, ":directory_unavailable"},
-          {"true", true, "answered true, not :ok"},
-          {"nil", nil, "answered nil, not :ok"},
-          {"{:ok, true}", {:ok, true}, "answered {:ok, true}, not :ok"},
-          {"false", false, "answered false, not :ok"}
-        ] do
-      test "#{name} is a refusal, in words" do
+    test "an error is a refusal, in words" do
+      {task, [person]} = task!(1)
+      StandingResolver.stage(:answer, fn _ -> {:error, :assignment_ended} end)
+
+      assert {:error, %ArgumentError{message: message}} = AshBpmn.claim_task(task, actor: person)
+      assert message =~ "no longer qualifies"
+      assert String.ends_with?(message, ": :assignment_ended")
+      assert reload(task).status == :open
+    end
+
+    for {name, answer} <- [true: true, nil: nil, "{:ok, true}": {:ok, true}, false: false] do
+      test "#{name} is no answer, and no consent" do
         {task, [person]} = task!(1)
         StandingResolver.stage(:answer, fn _ -> unquote(Macro.escape(answer)) end)
 
-        assert {:error, %ArgumentError{message: message}} =
-                 AshBpmn.claim_task(task, actor: person)
-
-        assert message =~ "no longer qualifies"
-        assert message =~ unquote(words)
+        error = assert_unchecked(AshBpmn.claim_task(task, actor: person), person, task)
+        assert error.reason == {:answer, unquote(Macro.escape(answer))}
         assert reload(task).status == :open
       end
     end
 
-    test "an exception as the reason is given in its own words" do
+    test "a failure is no answer about the person, and keeps its text to itself" do
       {task, [person]} = task!(1)
-      StandingResolver.stage(:answer, fn _ -> {:error, %RuntimeError{message: "gone home"}} end)
+      failed = %RuntimeError{message: "directory exploded at 10.0.0.1"}
 
-      assert {:error, %ArgumentError{message: message}} = AshBpmn.claim_task(task, actor: person)
-      assert String.ends_with?(message, ": gone home")
-    end
-
-    test "a raise, a throw and an exit are refusals" do
-      {task, [person]} = task!(1)
-
-      for {ending, words} <- [
-            {fn _ -> raise "directory exploded" end, "raised: directory exploded"},
-            {fn _ -> throw(:away) end, "ended by throw: :away"},
-            {fn _ -> exit(:timeout) end, "ended by exit: :timeout"}
+      for {ending, reason} <- [
+            {fn _ -> raise failed end, failed},
+            {fn _ -> {:error, failed} end, failed},
+            {fn _ -> throw(:away) end, {:throw, :away}},
+            {fn _ -> exit(:timeout) end, {:exit, :timeout}}
           ] do
         StandingResolver.stage(:answer, ending)
 
-        assert {:error, %ArgumentError{message: message}} =
-                 AshBpmn.claim_task(task, actor: person)
+        for act <- [
+              fn -> AshBpmn.claim_task(task, actor: person) end,
+              fn -> AshBpmn.complete_task(task, outcome: :approved, actor: person) end,
+              fn -> AshBpmn.still_candidate(task, user(person)) end
+            ] do
+          assert assert_unchecked(act.(), person, task).reason == reason
+        end
 
-        assert message =~ words
         assert reload(task).status == :open
       end
+    end
+
+    test "a database error is there for a host that retries one" do
+      {task, [person]} = task!(1)
+
+      StandingResolver.stage(:answer, fn _ ->
+        AshBpmn.TestRepo.query!("DO $$ BEGIN RAISE EXCEPTION 'x' USING ERRCODE = '40P01'; END $$")
+      end)
+
+      error = assert_unchecked(AshBpmn.claim_task(task, actor: person), person, task)
+      assert %Postgrex.Error{postgres: %{code: :deadlock_detected}} = error.reason
     end
 
     test "is not asked for when the engine's own check refuses, and cannot admit" do
@@ -255,6 +265,62 @@ defmodule AshBpmn.StillCandidateTest do
       assert ctx.instance.id == task.instance_id
       assert [%{"kind" => "manager_of", "of" => "subject.created_by_id"}] = ctx.candidate_specs
       assert is_map(ctx.routing)
+      assert ctx.decisions == %{}
+    end
+
+    test "what the clauses were resolved from, so that they can be resolved again" do
+      task = process_task!()
+      [%{principal_id: manager}] = rows(task)
+      StandingResolver.stage(:answer, &again/2)
+
+      assert {:ok, _} = AshBpmn.claim_task(task, actor: %{id: manager})
+      assert [{_candidacy, ctx}] = StandingResolver.asked()
+      assert ctx.subject.id == ctx.instance.subject_id
+
+      # Somebody the clause never named is refused by the same answer.
+      other = %{id: Ash.UUID.generate()}
+      candidate!(task, :user, other.id)
+      assert {:error, %ArgumentError{}} = AshBpmn.still_candidate(task, user(other))
+    end
+
+    test "who decided the earlier tasks of the instance" do
+      task = process_task!()
+      earlier = Ash.UUID.generate()
+
+      done =
+        HumanTask.create!(%{instance_id: task.instance_id, node_id: "Earlier", name: "Earlier"})
+
+      candidate!(done, :user, earlier)
+
+      AshBpmn.TestRepo.query!(
+        "UPDATE bpmn_human_tasks SET status = 'completed', decided_by_id = $1, " <>
+          "outcome = 'approved' WHERE id = $2",
+        [Ecto.UUID.dump!(earlier), Ecto.UUID.dump!(done.id)]
+      )
+
+      [%{principal_id: manager}] = rows(task)
+      assert {:ok, _} = AshBpmn.claim_task(task, actor: %{id: manager})
+      assert [{_candidacy, %{decisions: decisions}}] = StandingResolver.asked()
+
+      assert %{"Earlier" => %{decided_by_id: ^earlier, outcome: "approved"}} = decisions
+      assert map_size(decisions) == 1
+    end
+
+    test "no subject when the record is gone, or its type names no module" do
+      for type <- [to_string(Subject), "no.such.module"] do
+        {task, [person]} = task!(1, %{subject_type: type})
+        assert {:ok, _} = AshBpmn.claim_task(task, actor: person)
+        {_candidacy, ctx} = List.last(StandingResolver.asked())
+        assert ctx.subject == nil
+      end
+    end
+
+    test "nothing, when the record could not be read: the act says to try again" do
+      {task, [person]} = task!(1, %{subject_type: to_string(__MODULE__)})
+
+      error = assert_unchecked(AshBpmn.claim_task(task, actor: person), person, task)
+      assert %AshBpmn.SubjectUnreadable{} = error.reason
+      assert StandingResolver.asked() == []
     end
 
     test "the basis, from a standalone approval" do
@@ -274,7 +340,9 @@ defmodule AshBpmn.StillCandidateTest do
 
       assert [{%{candidates: [row]}, ctx}] = StandingResolver.asked()
       assert row.basis == [%{"kind" => "role"}, %{"kind" => "user"}]
-      assert %{instance: nil, candidate_specs: nil, routing: %{}} = ctx
+      assert %{instance: nil, candidate_specs: nil, routing: %{}, decisions: %{}} = ctx
+      assert %ApprovalSubject{} = ctx.subject
+      assert ctx.subject.id == task.subject_id
     end
 
     test "a row with no basis says so, and where it came from" do
@@ -313,7 +381,7 @@ defmodule AshBpmn.StillCandidateTest do
       end
     end
 
-    test "an escalation's row, with its basis; a candidate it names again keeps their row" do
+    test "an escalation's row, with its basis; a candidate it names again gains it" do
       original = Ash.UUID.generate()
       added = Ash.UUID.generate()
 
@@ -339,6 +407,7 @@ defmodule AshBpmn.StillCandidateTest do
       assert [event] = events(task, :task_escalated)
       assert event.data["added"] == [%{"type" => "user", "id" => added}]
       assert event.data["already_candidates"] == [original]
+      assert event.data["basis_added"] == [original]
 
       rows =
         for id <- [original, added] do
@@ -349,9 +418,78 @@ defmodule AshBpmn.StillCandidateTest do
         end
 
       assert rows == [
-               clause: [%{"kind" => "role"}],
+               clause: [%{"kind" => "role"}, %{"kind" => "escalation"}],
                escalation: [%{"kind" => "escalation"}]
              ]
+    end
+
+    test "an escalation that names a candidate whose row has no basis keeps that too" do
+      task = approval!()
+      person = Ash.UUID.generate()
+      other = Ash.UUID.generate()
+      for id <- [person, other], do: candidate!(task, :user, id)
+
+      Resolver.set_escalate_result(
+        {:ok,
+         [
+           %{type: :user, id: person, basis: %{"kind" => "escalation"}},
+           %{type: :user, id: other}
+         ]}
+      )
+
+      assert {:ok, :escalated} = escalate(task)
+      assert [event] = events(task, :task_escalated)
+      assert event.data["added"] == []
+      assert event.data["basis_added"] == [person]
+
+      bases = Map.new(rows(task), &{&1.principal_id, &1.basis})
+      assert %{^person => [%{}, %{"kind" => "escalation"}], ^other => nil} = bases
+      assert List.first(bases[person]) == %{}
+    end
+
+    test "an escalation gives nothing to a candidate the task excludes" do
+      person = Ash.UUID.generate()
+      task = create_task!(%{excluded_principal_ids: [person]})
+      candidate!(task, :user, person, [%{"kind" => "role"}])
+      added = Ash.UUID.generate()
+
+      Resolver.set_escalate_result(
+        {:ok,
+         [
+           %{type: :user, id: person, basis: %{"kind" => "escalation"}},
+           %{type: :user, id: added, basis: %{"kind" => "escalation"}}
+         ]}
+      )
+
+      assert {:ok, :escalated} = escalate(task)
+      assert [%{"kind" => "role"}] = Enum.find(rows(task), &(&1.principal_id == person)).basis
+    end
+
+    test "a row's basis is the engine's to add to" do
+      {task, [_person]} = task!(1)
+      [row] = rows(task)
+
+      assert {:error, %Ash.Error.Invalid{} = error} =
+               TaskCandidate.add_basis(row, %{basis: [%{"kind" => "user"}]})
+
+      assert Exception.message(error) =~ "run by the engine"
+    end
+
+    test "a clause whose basis is not a map is an undeclared answer" do
+      malformed = [%{type: :user, id: Ash.UUID.generate(), basis: "role"}]
+      StandingResolver.stage(:candidates, {:ok, malformed})
+      assert_raise Ash.Error.Unknown, ~r/undeclared shape/, fn -> approval!() end
+    end
+
+    test "a fallback whose basis is not a map is an undeclared answer, and names nobody" do
+      malformed = [%{type: :user, id: Ash.UUID.generate(), basis: "role"}]
+
+      StandingResolver.stage(:fallback, {:ok, malformed})
+
+      assert {[], %{"error" => message, "escalated" => false}} =
+               AssignmentResolver.settle(StandingResolver, [], %{}, %{})
+
+      assert message =~ "undeclared shape"
     end
 
     test "an escalation whose basis is not a map is an undeclared answer" do
@@ -390,7 +528,7 @@ defmodule AshBpmn.StillCandidateTest do
                %{type: :user, id: id, basis: %{"b" => 1}},
                %{type: :user, id: id, basis: %{"b" => 1}}
              ]) == [
-               %{principal_type: :user, principal_id: id, basis: [%{"b" => 1}]},
+               %{principal_type: :user, principal_id: id, basis: [%{}, %{"b" => 1}]},
                %{principal_type: :team, principal_id: id, basis: [%{"a" => 1}]}
              ]
     end
@@ -398,10 +536,60 @@ defmodule AshBpmn.StillCandidateTest do
 
   # ── helpers ──────────────────────────────────────────────────────────────
 
+  describe "asking without acting" do
+    test "answers what an act would, whatever the task's status, and changes nothing" do
+      {task, [holder, other]} = task!(2)
+      {:ok, claimed} = AshBpmn.claim_task(task, actor: holder)
+      refuse([holder.id])
+
+      assert_refused(AshBpmn.still_candidate(claimed, user(holder), act: :complete), holder, task)
+      assert AshBpmn.still_candidate(claimed, user(other)) == :ok
+      assert List.last(StandingResolver.acts()) == {:claim, other.id}
+      assert reload(task).assignee_id == holder.id
+      assert [_claimed] = events(task, :task_claimed)
+    end
+
+    test "refuses somebody the task does not name, or excludes, without asking the host" do
+      {task, [person]} = task!(1)
+      stranger = %{id: Ash.UUID.generate()}
+
+      assert {:error, %ArgumentError{message: message}} =
+               AshBpmn.still_candidate(task, user(stranger))
+
+      assert message =~ "is not a candidate"
+
+      {task, [named]} = task!(1, %{excluded_principal_ids: [person.id]})
+      candidate!(task, :user, person.id)
+      assert {:error, %ArgumentError{}} = AshBpmn.still_candidate(task, user(person))
+      assert StandingResolver.asked() == []
+      assert AshBpmn.still_candidate(task, user(named)) == :ok
+    end
+  end
+
+  defp user(person), do: %{type: :user, id: person.id}
+
   defp refuse(ids) do
     StandingResolver.stage(:answer, fn candidacy ->
       if candidacy.principal.id in ids, do: {:error, "the role has ended"}, else: :ok
     end)
+  end
+
+  # The step's clauses resolved again with what the callback is given.
+  defp again(%{principal: principal}, ctx) do
+    {:ok, people} = Resolver.candidates(ctx.candidate_specs, ctx)
+    if Enum.any?(people, &(&1.id == principal.id)), do: :ok, else: {:error, "no longer named"}
+  end
+
+  defp rows(task), do: TaskCandidate |> Ash.Query.filter(task_id == ^task.id) |> Ash.read!()
+
+  defp assert_unchecked(result, person, task) do
+    assert {:error, %AshBpmn.CandidateUnchecked{} = error} = result
+
+    assert Exception.message(error) ==
+             "whether user #{person.id} still qualifies for task #{task.id} " <>
+               "could not be checked; try again"
+
+    error
   end
 
   defp assert_refused(result, person, task) do

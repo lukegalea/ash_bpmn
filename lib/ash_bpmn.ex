@@ -841,6 +841,38 @@ defmodule AshBpmn do
   end
 
   @doc """
+  Whether `principal` is a candidate for the task who still qualifies, without acting on it.
+
+  Answers `:ok`, or `{:error, %ArgumentError{}}` with the sentence an act would be refused
+  with, or `{:error, %AshBpmn.CandidateUnchecked{}}` when it could not be checked. It asks what the acts ask: a candidate row names the principal (or one of their teams)
+  and the task does not exclude them, and then the host's
+  `c:AshBpmn.AssignmentResolver.still_candidate/2`. It does not look at the task's status or
+  at who holds it. For a host that shows a task nobody can finish, or that decides who may
+  release one (`release_task/2`).
+
+  It opens no transaction and takes none of the engine's locks. The answer can be out of date
+  by the time of an act, which asks again.
+
+  Options:
+    * `:act` — the act to ask the host about: `:claim` (the default), `:complete`,
+      `:delegate` or `:receive`
+    * `:tenant` — see `AshBpmn.Scope`; defaults to the task's own
+  """
+  @spec still_candidate(map(), %{type: :user | :team, id: Ash.UUID.t()}, keyword()) ::
+          :ok | {:error, Exception.t()}
+  def still_candidate(task, principal, opts \\ []) do
+    resources = DomainResolver.resolve!()
+    scope = Scope.from_record(task, opts)
+    principal = Map.take(principal, [:type, :id])
+    principals = Candidacy.for_principal(principal, scope)
+
+    ensure_candidate!(resources, task, principals, scope)
+    Standing.ensure!(resources, task, principals, principal, opts[:act] || :claim, scope)
+  rescue
+    e -> {:error, e}
+  end
+
+  @doc """
   Gives a claimed task back: it is `:open` again, and any of its candidates may claim it.
 
   For a task whose holder cannot finish it: they are away, or no longer qualify
@@ -854,10 +886,10 @@ defmodule AshBpmn do
   candidate rows, the due date and the running timers stay as they are; a start deadline
   (`until="claimed"`) ended at the claim and is not armed again. A process's task and a
   standalone one are released alike. A task that is not claimed is refused with
-  `{:error, exception}`.
+  `{:error, exception}`, and so is a release without a reason.
 
   Options:
-    * `:reason` — required, why, as a string
+    * `:reason` — required, why: a text that is not blank
     * `:actor` — who released it; its id is recorded
     * `:tenant` — see `AshBpmn.Scope`; defaults to the task's own
   """
@@ -868,7 +900,7 @@ defmodule AshBpmn do
 
   @spec release_task(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def release_task(task, opts) do
-    reason = Keyword.fetch!(opts, :reason)
+    reason = release_reason!(opts[:reason])
     resources = DomainResolver.resolve!()
     scope = Scope.from_record(task, opts)
 
@@ -888,6 +920,14 @@ defmodule AshBpmn do
     end)
   rescue
     e -> {:error, e}
+  end
+
+  defp release_reason!(reason) do
+    if is_binary(reason) and String.trim(reason) != "" do
+      reason
+    else
+      raise ArgumentError, "release_task/2 needs a :reason, a text that is not blank"
+    end
   end
 
   # ── Instance operations ─────────────────────────────────────────────────

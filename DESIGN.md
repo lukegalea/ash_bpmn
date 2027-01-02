@@ -188,7 +188,8 @@ action-attached approvals.
 - `basis, {:array, :map}` (what made the principal a candidate, in the resolver's words;
   nil when it gave none, §12)
 - identity `unique_task_principal [:task_id, :principal_type, :principal_id]`
-- actions: `:read`, `:create`, `:destroy`. No update — candidacy is a set, not a row.
+- actions: `:read`, `:create`, `:destroy`, and the engine's `:add_basis`. Who a row names is
+  never updated — candidacy is a set, not a row.
 
 **ProcessEvent** — process facts `ash_events` cannot express (plan §6.5). Never
 duplicates a row change.
@@ -1181,15 +1182,24 @@ widens it. What was decided, and why:
 - **In the act's step, after the engine's locks.** The order is the host's lock, the
   instance, the task re-read, the engine's own check, the question, the write. The host holds
   still what it reads, with a share lock on the rows; the engine cannot know which they are.
-- **Only `:ok` passes.** An error, a raise, a throw, an exit and any other term are an
+- **Only `:ok` passes, and a failure is not a refusal.** `{:error, reason}` is an
   `ArgumentError` with the reason in words, the type every other refusal of these functions
-  has, so a host that shows those shows this one.
+  has, so a host that shows those shows this one. A raise, a throw, an exit, an exception as
+  the reason and any undeclared term are `AshBpmn.CandidateUnchecked`: nothing is known about
+  the person, so it says to try again, leaves out the error's own text and carries the error,
+  so that a host can tell a deadlock from a fault.
+- **The context of `candidates/2`, read again.** The subject (with the node's `ash:load`) and
+  the decisions are there, or a clause such as `manager_of: subject.created_by_id` would name
+  nobody when a host resolves it again. They are read for every act that asks, not on demand:
+  they are two reads, and a key that is sometimes missing is a mistake waiting in every host.
 - **The row keeps a basis, not the clause.** The engine reads no clause (§2.4), and a
   principal is what the resolver answers, not which clause gave it. So the resolver says what
   made the principal a candidate (`:basis`), the engine stores it unread and hands it back.
   The three writers of rows (a step's clauses or its fallback, an approval's, an escalation)
   go through `AssignmentResolver.candidate_rows/1`, which writes one row for a principal named
-  more than once, with the basis of each.
+  more than once, with the basis of each. An escalation that names somebody who is a candidate
+  already adds its basis to their row (`:add_basis`), since what named them first may have
+  ended. An answer that gave no basis is kept as `%{}` beside one that did.
 - **No backfill.** An older row's basis is nil and stays nil. Its `:source` is read from the
   task's events, and the context has the step's clauses from the pinned definition and the
   token's routing, so a host can resolve an old row again or let it finish as it began. The

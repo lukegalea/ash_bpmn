@@ -36,11 +36,12 @@ defmodule AshBpmn.Test.StandingResolver do
 
     case staged(:answer) do
       nil -> :ok
+      fun when is_function(fun, 2) -> fun.(candidacy, ctx)
       fun -> fun.(candidacy)
     end
   end
 
-  @doc "Stages what `:candidates`, `:fallback` or `:answer` (a function of the candidacy) gives."
+  @doc "Stages what `:candidates`, `:fallback` or `:answer` (a function of the candidacy, or of it and the context) gives."
   def stage(what, value), do: Process.put({__MODULE__, what}, value)
 
   @doc "The `{candidacy, ctx}` pairs the callback was asked with, in order."
