@@ -97,15 +97,16 @@ defmodule AshBpmn.Resources.Subscription do
        without one.
     4. The cycle invariant: `match_resource` must not name an `ash_bpmn` or
        `ash_decisions` resource. Those domains write rows of their own, and a
-       subscription matching one would start processes that feed it. `kind:
-       :signal` is the one named exception — a `Signal` row is an event in the
-       host's log ordered with everything else, and cycles through it are
-       bounded by `Dispatch.depth`.
+       subscription matching one would start processes that feed it.
     5. `decision_key` exists, via the configured `AshBpmn.DecisionResolver` —
        the same check the compiler runs for a `businessRuleTask`, and
        config-gated the same way.
 
-    6. The exclusions of the process the subscription starts name only
+    6. `kind` is `:message`. A `:signal` subscription can be drafted but not
+       published: the sweep does not offer events to one yet, so it would
+       never start anything.
+
+    7. The exclusions of the process the subscription starts name only
        `subject.` fields that one of the process's known subject resources has
        (`AshBpmn.Compiler.SubjectFields.for_subscription/1`).
 
@@ -397,6 +398,7 @@ defmodule AshBpmn.Resources.Subscription do
           validate attribute_equals(:status, :draft), message: "only a draft can be published"
 
           validate AshBpmn.Resources.Subscription.TargetPresent
+          validate AshBpmn.Resources.Subscription.KindSwept
           validate AshBpmn.Resources.Subscription.SignalNamePresent
           validate AshBpmn.Resources.Subscription.GuardFeel
           validate AshBpmn.Resources.Subscription.ExpressionsParse
@@ -675,6 +677,33 @@ defmodule AshBpmn.Resources.Subscription.TargetPresent do
   defp present?(_), do: true
 end
 
+defmodule AshBpmn.Resources.Subscription.KindSwept do
+  @moduledoc """
+  Refuses to publish a `:signal` subscription.
+
+  The trigger sweep offers events to `:message` subscriptions only, so a published
+  `:signal` one would hear nothing and say nothing: no instance, and no dispatch row
+  to show why. Refusing it here is the diagnostic. A running process can still wait
+  for a signal, at a signal catch event.
+  """
+
+  use Ash.Resource.Validation
+
+  @impl true
+  def validate(changeset, _opts, _context) do
+    if Ash.Changeset.get_attribute(changeset, :kind) == :signal do
+      {:error,
+       field: :kind,
+       message:
+         "a :signal subscription cannot be published yet: the trigger sweep starts processes " <>
+           "from :message subscriptions only. Use a :message subscription on the record " <>
+           "the signal is about, or a signal catch event in a process that is already running"}
+    else
+      :ok
+    end
+  end
+end
+
 defmodule AshBpmn.Resources.Subscription.SignalNamePresent do
   @moduledoc """
   A `:signal` subscription hears a signal by name; without one it matches
@@ -896,7 +925,8 @@ defmodule AshBpmn.Resources.Subscription.NotCyclic do
 
   `kind: :signal` is the one named exception (TRD §4.5): a signal row *is* an
   event in the host's log ordered with everything else, and signal-mediated
-  cycles are bounded by `Dispatch.depth` rather than by this refusal.
+  cycles are bounded by `Dispatch.depth` rather than by this refusal. It has no
+  effect today: `KindSwept` refuses to publish a `:signal` subscription at all.
 
   Matched by module prefix rather than an enumerated list, so a resource added
   to either domain later is covered without anyone remembering to come back
