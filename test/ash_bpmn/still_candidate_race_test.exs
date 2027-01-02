@@ -17,6 +17,7 @@ defmodule AshBpmn.StillCandidateRaceTest do
   alias AshBpmn.Test.{
     Definition,
     HumanTask,
+    Resolver,
     RowStandingResolver,
     Subject,
     TaskCandidate
@@ -89,7 +90,55 @@ defmodule AshBpmn.StillCandidateRaceTest do
     end
   end
 
+  test "two escalations of a standalone task at once each keep the basis they add", ctx do
+    %{person: person} = ctx
+
+    task =
+      HumanTask.create!(%{
+        node_id: "standalone",
+        name: "Approve",
+        subject_type: to_string(Subject),
+        subject_id: Ash.UUID.generate()
+      })
+
+    row =
+      TaskCandidate.create!(%{
+        task_id: task.id,
+        principal_type: :user,
+        principal_id: person.id,
+        basis: [%{"from" => "the clause"}]
+      })
+
+    answers =
+      in_turn(
+        fn ->
+          TestRepo.query!("SELECT 1 FROM bpmn_task_candidates WHERE id = $1 FOR UPDATE", [
+            Ecto.UUID.dump!(row.id)
+          ])
+        end,
+        for(from <- ["first", "second"], do: fn -> escalate(task, person, from) end)
+      )
+
+    assert answers == [{:ok, :escalated}, {:ok, :escalated}]
+
+    assert Ash.get!(TaskCandidate, row.id).basis ==
+             [%{"from" => "the clause"}, %{"from" => "first"}, %{"from" => "second"}]
+  end
+
   # ── helpers ──────────────────────────────────────────────────────────────
+
+  defp escalate(task, person, from) do
+    Resolver.set_escalate_result({:ok, [%{type: :user, id: person.id, basis: %{"from" => from}}]})
+
+    AshBpmn.Runtime.TimerWorker.perform(%Oban.Job{
+      args:
+        AshBpmn.Scope.to_job_args(AshBpmn.Scope.system(:timer), %{
+          "task_id" => task.id,
+          "kind" => "escalate",
+          "key" => from
+        })
+    })
+  end
 
   defp ready!(:delegate, task, person), do: {:ok, _} = AshBpmn.claim_task(task, actor: person)
   defp ready!(_act, _task, _person), do: :ok

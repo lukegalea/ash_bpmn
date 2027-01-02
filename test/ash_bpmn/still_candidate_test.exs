@@ -283,6 +283,23 @@ defmodule AshBpmn.StillCandidateTest do
       assert {:error, %ArgumentError{}} = AshBpmn.still_candidate(task, user(other))
     end
 
+    test "the subject with what the step declares it needs" do
+      xml =
+        "test/fixtures/access_request.bpmn"
+        |> File.read!()
+        |> String.replace(
+          ~r/(<bpmn2:userTask id="ManagerApproval"[^>]*>\s*<bpmn2:extensionElements>)/,
+          ~s(\\1<ash:load><ash:path name="doubled_amount"/></ash:load>)
+        )
+
+      task = process_task!(xml, 21)
+      [%{principal_id: manager}] = rows(task)
+
+      assert {:ok, _} = AshBpmn.claim_task(task, actor: %{id: manager})
+      assert [{_candidacy, ctx}] = StandingResolver.asked()
+      assert ctx.subject.doubled_amount == 42
+    end
+
     test "who decided the earlier tasks of the instance" do
       task = process_task!()
       earlier = Ash.UUID.generate()
@@ -475,6 +492,11 @@ defmodule AshBpmn.StillCandidateTest do
       assert Exception.message(error) =~ "run by the engine"
     end
 
+    test "a principal whose type is a string is an undeclared answer" do
+      StandingResolver.stage(:candidates, {:ok, [%{type: "user", id: Ash.UUID.generate()}]})
+      assert_raise Ash.Error.Unknown, ~r/undeclared shape/, fn -> approval!() end
+    end
+
     test "a clause whose basis is not a map is an undeclared answer" do
       malformed = [%{type: :user, id: Ash.UUID.generate(), basis: "role"}]
       StandingResolver.stage(:candidates, {:ok, malformed})
@@ -642,17 +664,17 @@ defmodule AshBpmn.StillCandidateTest do
     HumanTask |> Ash.Query.filter(subject_id == ^subject.id) |> Ash.read_one!()
   end
 
-  defp process_task! do
+  defp process_task!(xml \\ File.read!("test/fixtures/access_request.bpmn"), amount \\ 0) do
     key = "standing_#{System.unique_integer([:positive])}"
 
-    %{key: key, name: key, xml: File.read!("test/fixtures/access_request.bpmn")}
+    %{key: key, name: key, xml: xml}
     |> Definition.create!()
     |> Definition.publish!()
 
     {:ok, subject} =
       Subject.create!(%{
         name: key,
-        amount: 0,
+        amount: amount,
         is_privileged: false,
         created_by_id: Ash.UUID.generate()
       })

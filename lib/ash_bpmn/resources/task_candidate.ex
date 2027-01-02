@@ -133,7 +133,7 @@ defmodule AshBpmn.Resources.TaskCandidate do
           accept [:basis]
           require_atomic? false
 
-          validate AshBpmn.Resources.HumanTask.EngineOnly
+          validate AshBpmn.Resources.TaskCandidate.EngineOnly
         end
 
         destroy :destroy do
@@ -146,6 +146,30 @@ defmodule AshBpmn.Resources.TaskCandidate do
         define :add_basis, action: :add_basis
         define :destroy, action: :destroy
       end
+    end
+  end
+end
+
+defmodule AshBpmn.Resources.TaskCandidate.EngineOnly do
+  @moduledoc """
+  Refuses the action unless the engine is the caller, as
+  `AshBpmn.Resources.HumanTask.EngineOnly` does for the acts on a task.
+
+  On `:add_basis`, which an escalation runs when it names somebody who is a candidate already.
+  A host that wants a basis on a row it writes itself gives it to `:create`.
+  """
+  use Ash.Resource.Validation
+
+  @impl true
+  def validate(changeset, _opts, _context) do
+    if get_in(changeset.context, [:private, :ash_bpmn?]) == true do
+      :ok
+    else
+      {:error,
+       field: :basis,
+       message:
+         "#{changeset.action.name} is run by the engine when an escalation names a candidate " <>
+           "again; give a basis to create instead"}
     end
   end
 end

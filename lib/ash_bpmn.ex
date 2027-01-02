@@ -844,11 +844,20 @@ defmodule AshBpmn do
   Whether `principal` is a candidate for the task who still qualifies, without acting on it.
 
   Answers `:ok`, or `{:error, %ArgumentError{}}` with the sentence an act would be refused
-  with, or `{:error, %AshBpmn.CandidateUnchecked{}}` when it could not be checked. It asks what the acts ask: a candidate row names the principal (or one of their teams)
-  and the task does not exclude them, and then the host's
+  with, or `{:error, %AshBpmn.CandidateUnchecked{}}` when it could not be checked. It
+  asks what the acts ask: a candidate row names the principal (or one of their teams) and the
+  task does not exclude them, and then the host's
   `c:AshBpmn.AssignmentResolver.still_candidate/2`. It does not look at the task's status or
-  at who holds it. For a host that shows a task nobody can finish, or that decides who may
+  at who holds it. For a host that shows a task nobody can finish, or that weighs whether to
   release one (`release_task/2`).
+
+  It does not check who is asking, and the answer says something about the principal: the
+  caller decides who may ask.
+
+  An error is not proof that an act would be refused. The principal's teams are the ones the
+  host's `c:AshBpmn.AssignmentResolver.team_ids/2` names, where an act also counts the teams
+  its actor carries, and somebody who holds the task may finish it after their candidate row
+  was removed. So do not release a task on this answer alone.
 
   It opens no transaction and takes none of the engine's locks. The answer can be out of date
   by the time of an act, which asks again.
