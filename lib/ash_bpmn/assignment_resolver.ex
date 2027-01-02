@@ -69,6 +69,8 @@ defmodule AshBpmn.AssignmentResolver do
     * `no_eligible_candidate/2` — (optional) who gets a task when its
       candidates, minus its exclusions, leave nobody. See "A task nobody can
       act on" below.
+    * `still_candidate/2` — (optional) whether a person still qualifies, asked
+      at each act on a task. See "Asking again at each act" below.
 
   ## Escalation
 
@@ -148,6 +150,83 @@ defmodule AshBpmn.AssignmentResolver do
   The first argument is the actor (or, when checking a delegate, the
   `to_principal` map the caller passed). Without the callback the engine reads
   a `:team_ids` list off that map, and anything else counts as no teams.
+
+  ## Asking again at each act
+
+  A host may be asked again, at each act on a task, whether the person still
+  qualifies. It implements `still_candidate/2`:
+
+      @impl true
+      def still_candidate(%{principal: %{type: :user, id: user_id}, candidates: candidates}, ctx) do
+        if Enum.any?(candidates, &MyApp.Roles.still_holds?(user_id, &1, ctx)),
+          do: :ok,
+          else: {:error, "they no longer hold the role this task is for"}
+      end
+
+  It is asked after the engine's own check has passed, so it can refuse and
+  never admit. `candidacy` carries:
+
+    * `:act` — `:claim`, `:complete` (a completion or a decision, of an open or
+      a claimed task), `:delegate` (the holder handing the task over) or
+      `:receive` (the delegate taking it). A delegation asks twice.
+    * `:principal` — who is asked about, `%{type: :user | :team, id: id}`. It
+      is a team only when a task is delegated to one.
+    * `:task` — the task, read after the engine's locks.
+    * `:candidates` — the task's candidate rows that name the principal or one
+      of their teams, each `%{type: type, id: id, basis: basis, source: source}`.
+      Empty when the host has since removed the holder's rows.
+
+  `ctx` carries `:tenant`, `:instance` (nil for a standalone approval),
+  `:candidate_specs` (the step's clauses, from the definition the instance
+  pinned; nil for a standalone approval, whose clauses are not kept) and
+  `:routing` (the scalars on the task's token).
+
+  **The answer.** Only `:ok` lets the act through. `{:error, reason}`, any other
+  term and a raise are refusals: the act returns an `ArgumentError` naming the
+  person, the task and the reason (a string reason is used as it is, so write
+  one a person can read), and nothing is written. A resolver without the
+  callback is not asked, and every act is decided by the rows alone.
+
+  **The basis.** A principal from `candidates/2`, `no_eligible_candidate/2` or
+  `escalate/2` may carry `:basis`, a map saying what made them a candidate:
+
+      %{type: :user, id: id, basis: %{"kind" => "role", "role_id" => role_id}}
+
+  The engine stores it on the row and hands it back as a list of maps with
+  string keys, one for each answer that named the principal. It does not read
+  it. Any one of them still holding is normally enough. Give one to every
+  principal, a person named as a person included
+  (`%{"kind" => "user"}`, for which the answer is `:ok`): in a merged row, an
+  answer without a basis leaves no trace beside one that has it. Keep ids in
+  it, not personal data.
+
+  **Rows with no basis.** `basis` is nil on a row written before the host gave
+  one, and nothing fills it in. `:source` says what wrote the row, for those
+  too: `:clause` (the step's clauses), `:fallback` (`no_eligible_candidate/2`)
+  or `:escalation`. Decide from `:source` with `ctx.candidate_specs` and
+  `ctx.routing`, for example by resolving the clauses again; for a standalone
+  approval, from the task itself (its `node_id` is the approval's key). Or
+  answer `:ok`, to let the tasks that were already running finish as they
+  began. An escalation
+  that names somebody who is a candidate already leaves their row, and its
+  basis, as it was.
+
+  **No gap before the write.** The engine asks inside the act's transaction,
+  after its own locks (`AshBpmn.LockOrder`), and writes in the same one. What
+  the host reads is its own to hold still: read the rows the answer rests on
+  with a share lock (`FOR SHARE`), so that a change to them either commits
+  first and is seen, or waits until the act has committed. An action that ends
+  such a row must not touch a task while it holds that row, or the two can
+  deadlock.
+
+  **A task nobody can decide any more** stays as it is: open, or claimed by
+  somebody who is refused. The engine does not reassign, cancel or expire it
+  for that, and its timers keep running, so an escalation still adds people and
+  an expiry still ends it. Otherwise the ways out are
+  `AshBpmn.release_task/2`, which takes a claimed task from its holder without
+  asking them, a new candidate row written by the host,
+  `AshBpmn.withdraw_task/2` for a standalone task and
+  `AshBpmn.cancel_instance/2` for a process.
   """
 
   @typedoc "A candidate clause, as the resolver receives it."
@@ -156,8 +235,30 @@ defmodule AshBpmn.AssignmentResolver do
   @typedoc "An exclusion clause, as the resolver receives it."
   @type exclusion_spec :: %{required(String.t()) => String.t()}
 
-  @typedoc "A resolved principal."
-  @type principal :: %{type: :user | :team, id: Ash.UUID.t()}
+  @typedoc """
+  A resolved principal. `:basis` is what made them a candidate, in the host's own words; see
+  "Asking again at each act" in the moduledoc.
+  """
+  @type principal :: %{
+          required(:type) => :user | :team,
+          required(:id) => Ash.UUID.t(),
+          optional(:basis) => map() | nil
+        }
+
+  @typedoc "Who `still_candidate/2` is asked about, and for which act."
+  @type candidacy :: %{
+          act: :claim | :complete | :delegate | :receive,
+          principal: %{type: :user | :team, id: Ash.UUID.t()},
+          task: map(),
+          candidates: [
+            %{
+              type: :user | :team,
+              id: Ash.UUID.t(),
+              basis: [map()] | nil,
+              source: :clause | :fallback | :escalation
+            }
+          ]
+        }
 
   @doc "Resolves candidate principals from assignment specs."
   @callback candidates(specs :: [candidate_spec()], ctx :: map()) ::
@@ -193,7 +294,30 @@ defmodule AshBpmn.AssignmentResolver do
   @callback no_eligible_candidate(info :: map(), ctx :: map()) ::
               {:ok, [principal()]} | {:error, term()}
 
-  @optional_callbacks escalate: 2, team_ids: 2, no_eligible_candidate: 2
+  @doc """
+  Whether a person still qualifies for a task, asked at each act on it.
+
+  Called in the act's transaction, after the engine's locks. Anything but `:ok`
+  refuses the act. See "Asking again at each act" in the moduledoc.
+  """
+  @callback still_candidate(candidacy :: candidacy(), ctx :: map()) :: :ok | {:error, term()}
+
+  @optional_callbacks escalate: 2, team_ids: 2, no_eligible_candidate: 2, still_candidate: 2
+
+  @doc false
+  # The candidate rows `principals` are written as, one for each principal: the same one named
+  # by several answers keeps the basis of each.
+  @spec candidate_rows([principal()]) :: [map()]
+  def candidate_rows(principals) do
+    grouped = Enum.group_by(principals, &{&1.type, &1.id}, &Map.get(&1, :basis))
+
+    principals
+    |> Enum.uniq_by(&{&1.type, &1.id})
+    |> Enum.map(fn %{type: type, id: id} ->
+      basis = grouped[{type, id}] |> Enum.flat_map(&List.wrap/1) |> Enum.uniq()
+      %{principal_type: type, principal_id: id, basis: if(basis == [], do: nil, else: basis)}
+    end)
+  end
 
   @doc """
   The candidates a task is written with, and the `:no_eligible_candidate` event
@@ -219,15 +343,13 @@ defmodule AshBpmn.AssignmentResolver do
       # The engine's guarantee, not the host's: an excluded person never comes back in
       # through the fallback, whatever the fallback returned.
       remaining =
-        fallback
-        |> Enum.reject(fn principal -> principal.id in exclusions end)
-        |> Enum.uniq_by(&{&1.type, &1.id})
+        Enum.reject(fallback, fn principal -> principal.id in exclusions end)
 
       data =
         %{
           "candidates" => length(Map.get(info, :candidates, [])),
           "excluded" => exclusions,
-          "fallback" => length(remaining),
+          "fallback" => remaining |> Enum.uniq_by(&{&1.type, &1.id}) |> length(),
           "escalated" => remaining != []
         }
         |> then(&if(error, do: Map.put(&1, "error", error), else: &1))

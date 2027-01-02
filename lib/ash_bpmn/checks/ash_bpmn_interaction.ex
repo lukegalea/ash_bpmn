@@ -106,6 +106,7 @@ defmodule AshBpmn.Checks.AshBpmnInteraction do
       :complete,
       :cancel,
       :delegate,
+      :release,
       :attach_timers,
       :force_complete
     ],

@@ -382,6 +382,22 @@ defmodule AshBpmn.Resources.HumanTask do
           change AshBpmn.Resources.HumanTask.RecordDelegatedFrom
         end
 
+        # Back to `:open`, for anyone who is a candidate. Engine only: `AshBpmn.release_task/2`
+        # records who released it and why.
+        update :release do
+          accept []
+          require_atomic? false
+
+          validate AshBpmn.Resources.HumanTask.EngineOnly
+          validate AshBpmn.Resources.HumanTask.StatusIsClaimed
+          change AshBpmn.Resources.HumanTask.EnsureClaimedInDb
+          change set_attribute(:status, :open)
+          change set_attribute(:assignee_type, nil)
+          change set_attribute(:assignee_id, nil)
+          change set_attribute(:claimed_at, nil)
+          change set_attribute(:delegated_from_id, nil)
+        end
+
         update :attach_timers do
           accept [:timer_job_ids]
         end
@@ -403,6 +419,7 @@ defmodule AshBpmn.Resources.HumanTask do
         define :complete, action: :complete
         define :cancel, action: :cancel
         define :delegate, action: :delegate, args: [:assignee_type, :assignee_id]
+        define :release, action: :release
         define :force_complete, action: :force_complete, args: [:outcome]
         define :attach_timers, action: :attach_timers, args: [:timer_job_ids]
       end
@@ -468,7 +485,8 @@ defmodule AshBpmn.Resources.HumanTask.EngineOnly do
   @moduledoc """
   Refuses the action unless the engine is the caller.
 
-  On `:claim`, `:complete` and `:delegate`. Those actions take the assignee and
+  On `:claim`, `:complete`, `:delegate` and `:release` (which
+  `AshBpmn.release_task/2` runs and records). The first three take the assignee and
   the decider as inputs and check nobody's candidacy; the checks live in
   `AshBpmn.claim_task/2`, `complete_task/2` and `delegate_task/2`, which run
   the actions with `AshBpmn.Scope.engine/2`. A host policy that admitted a
@@ -493,7 +511,7 @@ defmodule AshBpmn.Resources.HumanTask.EngineOnly do
        field: :status,
        message:
          "#{changeset.action.name} is run by the engine; call AshBpmn.claim_task/2, " <>
-           "complete_task/2 or delegate_task/2, which check who may act"}
+           "complete_task/2, delegate_task/2 or release_task/2 instead"}
     end
   end
 end
@@ -577,7 +595,7 @@ defmodule AshBpmn.Resources.HumanTask.EnsureStatusInDb do
   the cancel would let a completion overwrite a cancel that had already won. `:claim` and
   `:delegate` have it too.
 
-  With `holder?: true` (on `:complete` and `:delegate`, through `EnsureClaimedInDb`) the
+  With `holder?: true` (on `:complete`, `:delegate` and `:release`, through `EnsureClaimedInDb`) the
   guard also requires the row to still have the assignee the action started from. The engine
   checks the holder against a read that takes no lock, and a delegation leaves the task
   `:claimed`, so without this a completion racing a delegation could still be written after
@@ -697,7 +715,7 @@ defmodule AshBpmn.Resources.HumanTask.EnsureClaimedInDb do
 
   @impl true
   def change(changeset, _opts, context) do
-    # `:complete` and `:delegate`: also guarded on the holder the action started from.
+    # `:complete`, `:delegate` and `:release`: also guarded on the holder the action started from.
     AshBpmn.Resources.HumanTask.EnsureStatusInDb.change(
       changeset,
       [status: [:claimed], holder?: true],

@@ -86,6 +86,14 @@ defmodule AshBpmn.Resources.TaskCandidate do
           public? true
         end
 
+        # What made this principal a candidate, as the host's resolver said it: one map for
+        # each answer that named them. Opaque to the engine, which hands it back to
+        # `still_candidate/2`. Nil when the resolver gave none, and on rows written before
+        # the attribute existed.
+        attribute :basis, {:array, :map} do
+          public? true
+        end
+
         if unquote(tenant?) do
           attribute :organization_id, :uuid do
             allow_nil? false
@@ -114,7 +122,7 @@ defmodule AshBpmn.Resources.TaskCandidate do
         end
 
         create :create do
-          accept [:task_id, :principal_type, :principal_id]
+          accept [:task_id, :principal_type, :principal_id, :basis]
         end
 
         destroy :destroy do

@@ -867,10 +867,7 @@ defmodule AshBpmn.Runtime.Interpreter do
       excluded_principal_ids: exclusions |> Enum.reject(&is_nil/1) |> Enum.uniq()
     }
 
-    candidate_attrs =
-      Enum.map(filtered_candidates, fn c ->
-        %{principal_type: c.type, principal_id: c.id}
-      end)
+    candidate_attrs = AshBpmn.AssignmentResolver.candidate_rows(filtered_candidates)
 
     effects = [
       # No correlation key and no signature: a user task is not woken by a correlated

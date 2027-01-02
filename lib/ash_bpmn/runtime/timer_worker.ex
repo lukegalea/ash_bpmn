@@ -770,7 +770,8 @@ defmodule AshBpmn.Runtime.TimerWorker do
 
   defp add_candidates(resources, task, principals, timer, scope, args) do
     excluded = task.excluded_principal_ids || []
-    requested = Enum.uniq_by(principals, &{&1.type, &1.id})
+    rows = AshBpmn.AssignmentResolver.candidate_rows(principals)
+    requested = Enum.map(rows, &%{type: &1.principal_type, id: &1.principal_id})
     {refused, remaining} = Enum.split_with(requested, &(&1.id in excluded))
 
     if remaining == [] do
@@ -788,9 +789,11 @@ defmodule AshBpmn.Runtime.TimerWorker do
       # would be a person who cannot see the task they were given.
       tenant_scope = %{scope | tenant: Map.get(task, :organization_id) || scope.tenant}
 
-      Enum.each(added, fn principal ->
+      rows
+      |> Enum.filter(&(%{type: &1.principal_type, id: &1.principal_id} in added))
+      |> Enum.each(fn attrs ->
         resources.task_candidate.create!(
-          %{task_id: task.id, principal_type: principal.type, principal_id: principal.id},
+          Map.put(attrs, :task_id, task.id),
           Scope.engine(tenant_scope)
         )
       end)
@@ -878,7 +881,10 @@ defmodule AshBpmn.Runtime.TimerWorker do
 
   defp held_by(_task), do: nil
 
-  defp principal?(%{type: type, id: id}) when type in [:user, :team] and is_binary(id), do: true
+  defp principal?(%{type: type, id: id} = principal)
+       when type in [:user, :team] and is_binary(id),
+       do: principal |> Map.get(:basis) |> List.wrap() |> Enum.all?(&is_map/1)
+
   defp principal?(_), do: false
 
   defp principal_data(%{type: type, id: id}), do: %{"type" => to_string(type), "id" => id}
