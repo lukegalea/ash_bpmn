@@ -106,6 +106,7 @@ defmodule AshBpmn.Checks.AshBpmnInteraction do
       :complete,
       :cancel,
       :delegate,
+      :release,
       :attach_timers,
       :force_complete
     ],
@@ -132,7 +133,7 @@ defmodule AshBpmn.Checks.AshBpmnInteraction do
       :enable,
       :disable
     ],
-    task_candidate: [:read, :create, :destroy],
+    task_candidate: [:read, :create, :add_basis, :destroy],
     timer_job: [:read, :create, :attach_job, :record_fired, :record_cancelled],
     token: [
       :read,

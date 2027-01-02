@@ -296,13 +296,11 @@ defmodule AshBpmn.Changes.RequireApproval do
         )
 
       # Materialize candidates
-      Enum.each(filtered_candidates, fn c ->
+      filtered_candidates
+      |> AssignmentResolver.candidate_rows()
+      |> Enum.each(fn attrs ->
         resources.task_candidate.create!(
-          %{
-            task_id: task.id,
-            principal_type: c.type,
-            principal_id: c.id
-          },
+          Map.put(attrs, :task_id, task.id),
           AshBpmn.Scope.engine(scope)
         )
       end)

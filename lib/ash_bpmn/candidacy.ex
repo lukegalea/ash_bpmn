@@ -17,6 +17,13 @@ defmodule AshBpmn.Candidacy do
       `:user` assignee) or one of their teams (a `:team` assignee), and the
       person is not excluded from the task.
 
+  Both are answered from the task's rows, written when it was created or
+  escalated. A host whose resolver implements
+  `c:AshBpmn.AssignmentResolver.still_candidate/2` is asked as well, at each
+  act, whether the person still qualifies. That is not part of the answers
+  here or of `:awaiting_actor`, so a list may show a task whose claim is then
+  refused.
+
   ## Exclusions travel with the task
 
   Maker-checker subtracts excluded principals from the candidate set before

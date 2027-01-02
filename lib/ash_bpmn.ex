@@ -32,6 +32,7 @@ defmodule AshBpmn do
   }
 
   alias AshBpmn.Scope
+  alias AshBpmn.Standing
 
   # ── Instance lifecycle ───────────────────────────────────────────────────
 
@@ -255,7 +256,9 @@ defmodule AshBpmn do
     * **claimed** — the holder: the actor, or one of their teams, is the
       assignee.
 
-  Anyone else is refused with an `ArgumentError`, and nothing is written.
+  Anyone else is refused with an `ArgumentError`, and nothing is written. So is
+  a person the host's resolver says no longer qualifies
+  (`c:AshBpmn.AssignmentResolver.still_candidate/2`).
 
   Options:
     * `:outcome` — required outcome (an atom or a string; stored and read back as a string)
@@ -320,10 +323,12 @@ defmodule AshBpmn do
       case task.status do
         :open ->
           ensure_candidate!(resources, task, principals, scope)
+          Standing.ensure!(resources, task, principals, user(actor), :complete, scope)
           claim_for!(resources, task, actor, scope)
 
         :claimed ->
           ensure_holder!(task, principals)
+          Standing.ensure!(resources, task, principals, user(actor), :complete, scope)
           task
 
         # Decided or cancelled: the `:complete` action refuses it with the reason.
@@ -486,8 +491,9 @@ defmodule AshBpmn do
 
   The actor must be a candidate: a `:user` candidate row names them, or a
   `:team` row names one of their teams (`c:AshBpmn.AssignmentResolver.team_ids/2`),
-  and the task does not exclude them. Otherwise the claim is refused with an
-  `ArgumentError`.
+  and the task does not exclude them. They must still qualify, if the host's
+  resolver implements `c:AshBpmn.AssignmentResolver.still_candidate/2`.
+  Otherwise the claim is refused with an `ArgumentError`.
 
   The claim and its `:task_claimed` event are written in one transaction, and
   the claim's UPDATE only matches a row that is still `:open`. Of two people
@@ -510,7 +516,13 @@ defmodule AshBpmn do
 
     in_step(resources, task.instance_id, scope, fn ->
       task = reload_task!(resources, task, scope)
-      ensure_candidate!(resources, task, Candidacy.for_actor(actor, scope), scope)
+      principals = Candidacy.for_actor(actor, scope)
+      ensure_candidate!(resources, task, principals, scope)
+
+      # A task that is not open is refused by the claim itself, with that reason.
+      if task.status == :open,
+        do: Standing.ensure!(resources, task, principals, user(actor), :claim, scope)
+
       claim_for!(resources, task, actor, scope)
     end)
   rescue
@@ -561,6 +573,8 @@ defmodule AshBpmn do
 
     :ok
   end
+
+  defp user(actor), do: %{type: :user, id: actor.id}
 
   defp ensure_holder!(task, principals) do
     unless Candidacy.holds?(task, principals) do
@@ -743,6 +757,11 @@ defmodule AshBpmn do
   becomes the assignee and can complete the task, so an unchecked delegation
   would be a way around the candidate set.
 
+  When the host's resolver implements
+  `c:AshBpmn.AssignmentResolver.still_candidate/2`, both the person handing the
+  task over and the delegate must still qualify. A holder who no longer does
+  cannot pass the task on; `release_task/2` frees it.
+
   The delegation and its `:task_delegated` event are written in one
   transaction, and the UPDATE only matches a task that is still `:claimed`.
   Refusals raise `ArgumentError` (returned as `{:error, exception}`).
@@ -770,19 +789,26 @@ defmodule AshBpmn do
       task = reload_task!(resources, task, scope)
 
       if task.status == :claimed do
-        ensure_holder!(task, Candidacy.for_actor(actor, scope))
+        holder = Candidacy.for_actor(actor, scope)
+        ensure_holder!(task, holder)
+        Standing.ensure!(resources, task, holder, user(actor), :delegate, scope)
 
-        unless Candidacy.candidate?(
-                 resources,
-                 task,
-                 Candidacy.for_principal(to_principal, scope),
-                 scope
-               ) do
+        receiver = Candidacy.for_principal(to_principal, scope)
+
+        unless Candidacy.candidate?(resources, task, receiver, scope) do
           raise ArgumentError,
                 "the delegate #{to_principal.type} #{to_principal.id} is not a candidate " <>
-                  "for task #{task.id}" <>
-                  excluded_note(task, Candidacy.for_principal(to_principal, scope))
+                  "for task #{task.id}" <> excluded_note(task, receiver)
         end
+
+        Standing.ensure!(
+          resources,
+          task,
+          receiver,
+          Map.take(to_principal, [:type, :id]),
+          :receive,
+          scope
+        )
       end
 
       # The action's RecordDelegatedFrom change captures the outgoing assignee as
@@ -812,6 +838,96 @@ defmodule AshBpmn do
     end)
   rescue
     e -> {:error, e}
+  end
+
+  @doc """
+  Whether `principal` is a candidate for the task who still qualifies, without acting on it.
+
+  Answers `:ok`, or `{:error, %ArgumentError{}}` with the sentence an act would be refused
+  with, or `{:error, %AshBpmn.CandidateUnchecked{}}` when it could not be checked. It asks what the acts ask: a candidate row names the principal (or one of their teams)
+  and the task does not exclude them, and then the host's
+  `c:AshBpmn.AssignmentResolver.still_candidate/2`. It does not look at the task's status or
+  at who holds it. For a host that shows a task nobody can finish, or that decides who may
+  release one (`release_task/2`).
+
+  It opens no transaction and takes none of the engine's locks. The answer can be out of date
+  by the time of an act, which asks again.
+
+  Options:
+    * `:act` — the act to ask the host about: `:claim` (the default), `:complete`,
+      `:delegate` or `:receive`
+    * `:tenant` — see `AshBpmn.Scope`; defaults to the task's own
+  """
+  @spec still_candidate(map(), %{type: :user | :team, id: Ash.UUID.t()}, keyword()) ::
+          :ok | {:error, Exception.t()}
+  def still_candidate(task, principal, opts \\ []) do
+    resources = DomainResolver.resolve!()
+    scope = Scope.from_record(task, opts)
+    principal = Map.take(principal, [:type, :id])
+    principals = Candidacy.for_principal(principal, scope)
+
+    ensure_candidate!(resources, task, principals, scope)
+    Standing.ensure!(resources, task, principals, principal, opts[:act] || :claim, scope)
+  rescue
+    e -> {:error, e}
+  end
+
+  @doc """
+  Gives a claimed task back: it is `:open` again, and any of its candidates may claim it.
+
+  For a task whose holder cannot finish it: they are away, or no longer qualify
+  (`c:AshBpmn.AssignmentResolver.still_candidate/2`), so they can neither complete nor
+  delegate it. It does not depend on the holder and does not ask whether the actor may
+  release the task. Call it from a host action that authorizes whoever may reassign work, as
+  with `withdraw_task/2`.
+
+  The assignee, `claimed_at` and `delegated_from_id` are cleared, and a `:task_released`
+  event records who held the task, who released it and why, in the same transaction. The
+  candidate rows, the due date and the running timers stay as they are; a start deadline
+  (`until="claimed"`) ended at the claim and is not armed again. A process's task and a
+  standalone one are released alike. A task that is not claimed is refused with
+  `{:error, exception}`, and so is a release without a reason.
+
+  Options:
+    * `:reason` — required, why: a text that is not blank
+    * `:actor` — who released it; its id is recorded
+    * `:tenant` — see `AshBpmn.Scope`; defaults to the task's own
+  """
+  @spec release_task!(map(), keyword()) :: map()
+  def release_task!(task, opts) do
+    task |> release_task(opts) |> unwrap!()
+  end
+
+  @spec release_task(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def release_task(task, opts) do
+    reason = release_reason!(opts[:reason])
+    resources = DomainResolver.resolve!()
+    scope = Scope.from_record(task, opts)
+
+    in_step(resources, task.instance_id, scope, fn ->
+      held = reload_task!(resources, task, scope)
+      released = resources.human_task.release!(held, Scope.engine(scope))
+
+      data = %{
+        "reason" => reason,
+        "released_by_id" => actor_id(opts[:actor]),
+        "from_type" => held.assignee_type,
+        "from_id" => held.assignee_id
+      }
+
+      record_task_event(resources, released, :task_released, data, scope)
+      released
+    end)
+  rescue
+    e -> {:error, e}
+  end
+
+  defp release_reason!(reason) do
+    if is_binary(reason) and String.trim(reason) != "" do
+      reason
+    else
+      raise ArgumentError, "release_task/2 needs a :reason, a text that is not blank"
+    end
   end
 
   # ── Instance operations ─────────────────────────────────────────────────

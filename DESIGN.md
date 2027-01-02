@@ -176,7 +176,8 @@ action-attached approvals.
 - actions: `:read`, `:create`, `:claim` (open → claimed, sets assignee+claimed_at;
   allowed for any current candidate — policy enforced by host rows + engine check),
   `:complete` (claimed → completed, requires `outcome`), `:cancel` (open/claimed → cancelled),
-  `:delegate` (reassigns assignee, records delegated_from_id), `:attach_timers`
+  `:delegate` (reassigns assignee, records delegated_from_id), `:release` (claimed → open,
+  clears the assignee; engine only, §12), `:attach_timers`
   (update accepting timer_job_ids), `:force_complete` (engine: timer expiry or
   sweep — completes with given outcome without an assignee, records decided_by_id nil).
 
@@ -184,8 +185,11 @@ action-attached approvals.
 - `task_id, :uuid, allow_nil?: false` belongs_to `:task`
 - `principal_type, :atom, one_of [:user, :team], allow_nil?: false`
 - `principal_id, :uuid, allow_nil?: false`
+- `basis, {:array, :map}` (what made the principal a candidate, in the resolver's words;
+  nil when it gave none, §12)
 - identity `unique_task_principal [:task_id, :principal_type, :principal_id]`
-- actions: `:read`, `:create`, `:destroy`. No update — candidacy is a set, not a row.
+- actions: `:read`, `:create`, `:destroy`, and the engine's `:add_basis`. Who a row names is
+  never updated — candidacy is a set, not a row.
 
 **ProcessEvent** — process facts `ash_events` cannot express (plan §6.5). Never
 duplicates a row change.
@@ -194,7 +198,7 @@ duplicates a row change.
 - `node_id, :string`
 - `kind, :atom, allow_nil?: false` — one of `:instance_started, :node_entered,
   :node_completed, :gateway_branch_taken, :task_created, :task_claimed,
-  :task_delegated, :task_completed, :task_cancelled, :task_expired, :timer_fired,
+  :task_delegated, :task_released, :task_completed, :task_cancelled, :task_expired, :timer_fired,
   :timer_cancelled, :action_invoked, :action_failed, :instance_completed,
   :instance_failed, :instance_cancelled, :sweep_recovered`
 - `data, :map, default %{}`
@@ -1158,3 +1162,49 @@ has not wired up is refused where a person is looking at it.
   `TaskNotifier` behaviour and notice events, §11.8's refusals.
 - **Hosts**: an `escalate/2` and a `TaskNotifier` each, the timer ledger installed, then
   timers on their diagrams.
+
+## 12. Asking again at each act
+
+**[host-facing: one optional callback, one nullable column]**
+
+```elixir
+@callback still_candidate(candidacy(), ctx :: map()) :: :ok | {:error, term()}
+```
+
+A host may be asked again, at each act on a task, whether the person still qualifies. The
+candidate rows stay the index every list reads; the callback narrows what they admit and never
+widens it. What was decided, and why:
+
+- **Asked at each act, by the engine.** A claim, a completion or decision (of an open or a
+  claimed task) and a delegation, which asks about the holder (`:delegate`) and the delegate
+  (`:receive`). `force_complete`, expiry, withdrawal, release and cancel are not a person
+  acting as a candidate and do not ask.
+- **In the act's step, after the engine's locks.** The order is the host's lock, the
+  instance, the task re-read, the engine's own check, the question, the write. The host holds
+  still what it reads, with a share lock on the rows; the engine cannot know which they are.
+- **Only `:ok` passes, and a failure is not a refusal.** `{:error, reason}` is an
+  `ArgumentError` with the reason in words, the type every other refusal of these functions
+  has, so a host that shows those shows this one. A raise, a throw, an exit, an exception as
+  the reason and any undeclared term are `AshBpmn.CandidateUnchecked`: nothing is known about
+  the person, so it says to try again, leaves out the error's own text and carries the error,
+  so that a host can tell a deadlock from a fault.
+- **The context of `candidates/2`, read again.** The subject (with the node's `ash:load`) and
+  the decisions are there, or a clause such as `manager_of: subject.created_by_id` would name
+  nobody when a host resolves it again. They are read for every act that asks, not on demand:
+  they are two reads, and a key that is sometimes missing is a mistake waiting in every host.
+- **The row keeps a basis, not the clause.** The engine reads no clause (§2.4), and a
+  principal is what the resolver answers, not which clause gave it. So the resolver says what
+  made the principal a candidate (`:basis`), the engine stores it unread and hands it back.
+  The three writers of rows (a step's clauses or its fallback, an approval's, an escalation)
+  go through `AssignmentResolver.candidate_rows/1`, which writes one row for a principal named
+  more than once, with the basis of each. An escalation that names somebody who is a candidate
+  already adds its basis to their row (`:add_basis`), since what named them first may have
+  ended. An answer that gave no basis is kept as `%{}` beside one that did.
+- **No backfill.** An older row's basis is nil and stays nil. Its `:source` is read from the
+  task's events, and the context has the step's clauses from the pinned definition and the
+  token's routing, so a host can resolve an old row again or let it finish as it began. The
+  engine does not choose: refusing would stop running work, and admitting is the host's call.
+- **A task nobody can decide any more is left as it is.** Ending or reassigning it is a
+  decision about the work. Its timers run on, and `release_task/2` opens a claimed one without
+  its holder, recording who did it and why (`:task_released`). Like `withdraw_task/2` it does
+  not ask whether the actor may. A start deadline is not armed again (§11.4).

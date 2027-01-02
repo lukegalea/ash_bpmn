@@ -109,6 +109,9 @@ defmodule AshBpmn.Resources.ProcessEvent do
                         :no_eligible_candidate,
                         :task_claimed,
                         :task_delegated,
+                        # A claimed task was given back and is open again. Names who held it,
+                        # who released it and why.
+                        :task_released,
                         :task_completed,
                         :task_cancelled,
                         :task_expired,

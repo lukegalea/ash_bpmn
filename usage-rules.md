@@ -261,6 +261,19 @@ else.
     claim loses. Never authorize people on `HumanTask`'s own `:claim`, `:complete`
     or `:delegate`: they check nobody, and refuse any caller but the engine.
     `:force_complete` checks nobody either; authorize it for administrators only.
+    If a role or an assignment can end while a task waits, implement the resolver's
+    optional `still_candidate/2`: it is asked at each act (claim, complete, and both
+    people of a delegation), in the act's transaction, and only `:ok` passes. Put a
+    `:basis` map on every principal you resolve, and on every `TaskCandidate` row you
+    write by hand, so it knows what to check; any one that still holds is enough. Read
+    the rows you check `FOR SHARE`, after your `:host_lock` if you have one, and keep
+    the callback quick: it runs under both locks. Decide what a row with a nil `basis`
+    (written before you gave one) means, and read `%{}` the same way. An act returns
+    `AshBpmn.CandidateUnchecked` when the callback failed: that is "try again", not a
+    refusal. A claimed task whose holder is refused is freed
+    with `AshBpmn.release_task/2` and a `reason:`, which checks nobody: call it
+    from an action only those who may reassign work can run. See
+    [asking again at each act](documentation/topics/assignment-and-maker-checker.md#asking-again-at-each-act).
     For team candidates, implement the resolver's optional
     `team_ids/2` (or put `:team_ids` on the actor). The candidacy read calls
     `team_ids/2` several times per read or count, so keep it cheap. See
