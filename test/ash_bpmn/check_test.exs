@@ -110,6 +110,102 @@ defmodule AshBpmn.CheckTest do
     end
   end
 
+  describe "boundary events" do
+    test "a user task behind an error boundary is reachable" do
+      xml =
+        "call_error_boundary.bpmn"
+        |> read_fixture()
+        |> String.replace(
+          ~r|<bpmn2:serviceTask id="NotifyGp".*?taskConfig action="notify_gp"/>|s,
+          """
+          <bpmn2:userTask id="NotifyGp" name="Tell the GP">
+            <bpmn2:extensionElements>
+              <ash:taskConfig>
+                <ash:candidates><ash:candidate kind="role" of="gp"/></ash:candidates>
+                <ash:outcomes><ash:outcome name="told"/></ash:outcomes>
+              </ash:taskConfig>
+          """
+        )
+        |> String.replace(
+          ~r|(<bpmn2:outgoing>Flow_4</bpmn2:outgoing>\s*)</bpmn2:serviceTask>|,
+          "\\1</bpmn2:userTask>"
+        )
+
+      assert {:ok, %{"nodes" => %{"NotifyGp" => %{"type" => "userTask"}}}} =
+               AshBpmn.Compiler.compile(xml)
+
+      assert %{verdict: :proved} = Check.check(xml)
+    end
+
+    test "a user task nothing enables is still reported, beside one behind a boundary" do
+      graph =
+        boundary_graph(true)
+        |> put_in(["nodes", "Orphan"], %{"type" => "userTask"})
+
+      assert %{verdict: :violated, violations: [%{witness: ["Orphan"]}]} = Check.check(graph)
+    end
+
+    test "a user task behind the boundary of an activity that is never reached is reported" do
+      graph = update_in(boundary_graph(true)["flows"], &Map.delete(&1, "Flow_in"))
+
+      assert %{verdict: :violated, violations: violations} =
+               Check.check(graph, invariants: [:reachability])
+
+      assert Enum.map(violations, & &1.witness) == [["Late"]]
+    end
+
+    test "a deadlock only a boundary leads to is found, with the boundary in the witness" do
+      graph =
+        boundary_graph(true)
+        |> put_in(["nodes", "Join"], %{"type" => "parallelGateway"})
+        |> put_in(["flows", "Flow_out"], %{"from" => "Late", "to" => "Join"})
+        |> put_in(["flows", "Flow_never"], %{"from" => "Orphan", "to" => "Join"})
+        |> put_in(["nodes", "Orphan"], %{"type" => "serviceTask"})
+
+      assert %{verdict: :violated, violations: [%{invariant: :deadlock} = violation]} =
+               Check.check(graph)
+
+      assert violation.witness == ["Boundary", "Late", "Join"]
+    end
+
+    test "a non-interrupting boundary leaves the activity its token and fires once per token" do
+      # a second firing would add a token on every round, and the search would not end
+      assert %{verdict: :proved, stats: %{states: 9}} = Check.check(boundary_graph(false))
+      assert %{verdict: :proved, stats: %{states: 4}} = Check.check(boundary_graph(true))
+    end
+
+    test "a boundary whose path returns to its activity takes a new token each time" do
+      graph = put_in(boundary_graph(true)["flows"]["Flow_out"]["to"], "Work")
+      assert %{verdict: :proved} = Check.check(graph)
+
+      # non-interrupting, each round starts another token beside the ones there
+      graph = put_in(boundary_graph(false)["flows"]["Flow_out"]["to"], "Work")
+      assert %{verdict: :bounded} = Check.check(graph, max_states: 50)
+    end
+  end
+
+  # Start -> Work -> End_1, and Boundary on Work -> Late (a user task) -> End_2
+  defp boundary_graph(interrupting?) do
+    %{
+      "start" => "Start",
+      "nodes" => %{
+        "Start" => %{"type" => "startEvent"},
+        "Work" => %{"type" => "callActivity"},
+        "Boundary" => %{"type" => "boundaryEvent", "interrupting" => interrupting?},
+        "Late" => %{"type" => "userTask"},
+        "End_1" => %{"type" => "endEvent"},
+        "End_2" => %{"type" => "endEvent"}
+      },
+      "flows" => %{
+        "Flow_in" => %{"from" => "Start", "to" => "Work"},
+        "Flow_done" => %{"from" => "Work", "to" => "End_1"},
+        "Flow_late" => %{"from" => "Boundary", "to" => "Late"},
+        "Flow_out" => %{"from" => "Late", "to" => "End_2"}
+      },
+      "boundaries" => %{"Work" => ["Boundary"]}
+    }
+  end
+
   describe "a chain longer than the state cap" do
     test "is bounded, never proved" do
       proof = Check.check(chain_xml(), max_states: 3)

@@ -37,8 +37,8 @@ defmodule AshBpmn.DefinitionLoader do
   resolution: returning "the latest version of that key" instead would silently migrate a
   running instance onto a definition it was never verified against, which is the single thing
   the whole versioning design exists to prevent. Resolution — deciding which definition a
-  *new* instance should run — happens once, at `AshBpmn.start_instance/2`, via its
-  `:definition` option.
+  *new* instance should run — happens once, when it starts: through the `:definition` option
+  of `AshBpmn.start_instance/2`, or `c:resolve/3` for a start that names only a key.
   """
 
   @doc """
@@ -56,13 +56,22 @@ defmodule AshBpmn.DefinitionLoader do
 
   @doc """
   Resolves which published definition a new instance of `key` runs, when it is started by key
-  with no version pinned: a call activity's child, or `start_instance(process: key)`.
+  with no version pinned: `start_instance(process: key)`, a process a subscription starts for
+  an event, a call activity's child, or the successor of
+  `AshBpmn.restart_instance/2` when it is given no target.
 
   Optional. Without it, or when it returns `:default`, the engine runs the latest published
   definition for `key` in the caller's scope, as before. A host that ships baseline processes
   centrally implements it so a call activity in a tenant's instance reaches the definition
-  that tenant runs, wherever it lives. Return `{:error, reason}` to refuse the start; a call
-  activity then fails like any other child that could not start.
+  that tenant runs, wherever it lives. Return `{:error, reason}` to refuse the start. A call
+  activity then fails like any other child that could not start, and an event's dispatch is
+  recorded `:failed` with reason `:no_definition` and the refusal in its `error`.
+
+  For an event it is called in the transaction that records the dispatch, with the sweep's
+  system actor and the event's tenant in `scope`. A database error inside it therefore aborts
+  that transaction: nothing the event started or woke is kept, and each of its subscriptions is
+  recorded `:funnel_error`. A re-drive starts those, but does not wake an instance that was
+  waiting for the event.
 
   This is resolution, for a new instance only. A running instance keeps the definition it
   pinned, read through `load/4`.
